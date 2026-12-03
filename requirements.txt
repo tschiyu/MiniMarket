@@ -1,0 +1,3 @@
+# Windows system tray; Linux unit/GUI tests do not require these packages.
+pystray==0.19.5; sys_platform == "win32"
+Pillow>=10.4,<13; sys_platform == "win32"
