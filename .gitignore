@@ -1,1 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+# PyInstaller outputs
+/build/
+/dist/
+*.spec
+*.exe
+# Local configuration and credentials
+settings.json
+settings.tmp
+settings.json.*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.json
+# Editors / OS / logs
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+# Local archives
+*.zip
+
+# v1.0 configuration exports and diagnostic log rotations
+MiniMarket-settings*.json
+*.log.*
+
+# v1.1 staged updates and previous EXE
+.minimarket-update-*/
+MiniMarket.exe.bak
 
