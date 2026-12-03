@@ -1,0 +1,95 @@
+name: Test and build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*', 'V*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install virtual display and Tk runtime
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk
+      - name: Verify Tkinter and compile Python
+        run: |
+          python -c "import tkinter; print(tkinter.TkVersion)"
+          python -m compileall -q mini_market.py windows_integration.py maintenance.py updater.py tests
+      - name: Run unit and GUI tests (mocked data)
+        run: xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
+
+  windows-build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Run market unit tests on Windows
+        run: python -m unittest tests.test_market tests.test_sparkline.SeriesTest tests.test_v07.AlertTest tests.test_rotation.RotationPolicyTest tests.test_desktop.DesktopPolicyTest tests.test_desktop.NativeWindowsTest tests.test_maintenance.PolicyTest tests.test_updater.UpdateTest -v
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Verify Windows tray dependencies
+        run: python -c "import pystray, PIL; assert pystray.Icon.HAS_MENU"
+      - name: Build single-file EXE
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
+      - name: Generate checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/MiniMarket.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  MiniMarket.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniMarket-Windows-x64
+          path: |
+            dist/MiniMarket.exe
+            dist/SHA256SUMS.txt
+            README.md
+            CHANGELOG.md
+            VERSION
+            RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 30
+
+  draft-release:
+    # Stable version tags only; publishing remains an explicit maintainer action.
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')) && !contains(github.ref_name, '-')
+    needs: windows-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MiniMarket-Windows-x64
+          path: release-artifact
+      - name: Verify tag and artifact
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "${TAG,,}" = "v$(tr -d '\r\n' < VERSION)"
+          test "${TAG,,}" = "v$(tr -d '\r\n' < release-artifact/VERSION)"
+          cd release-artifact/dist
+          sha256sum -c SHA256SUMS.txt
+      - name: Create draft release (not public until reviewed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" release-artifact/dist/MiniMarket.exe release-artifact/dist/SHA256SUMS.txt --verify-tag --draft --title "Mini Market $TAG" --notes-file RELEASE_NOTES.md
