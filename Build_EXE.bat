@@ -1,23 +1,23 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-set "PY=py -3"
-%PY% -c "import sys; assert sys.version_info >= (3,10)" >nul 2>nul
-if errorlevel 1 set "PY=python"
-%PY% -c "import sys; assert sys.version_info >= (3,10)" >nul 2>nul
+cd /d "%~dp0" || exit /b 1
+call Setup.bat --build
 if errorlevel 1 goto fail
-if not exist ".venv\Scripts\python.exe" (
-  %PY% -m venv .venv
-  if errorlevel 1 goto fail
-)
-".venv\Scripts\python.exe" -m pip install -r requirements-build.txt
+set "VPY=.venv\Scripts\python.exe"
+set "STEP=Build Windows EXE"
+"%VPY%" -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
 if errorlevel 1 goto fail
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
+if not exist "dist\MiniMarket.exe" goto fail
+set "STEP=Generate SHA256SUMS.txt"
+"%VPY%" -c "import hashlib,pathlib; p=pathlib.Path('dist/MiniMarket.exe'); p.with_name('SHA256SUMS.txt').write_text(hashlib.sha256(p.read_bytes()).hexdigest()+'  MiniMarket.exe\n',encoding='ascii')"
 if errorlevel 1 goto fail
 echo EXE: dist\MiniMarket.exe
+echo Checksum: dist\SHA256SUMS.txt
 pause
 exit /b 0
 :fail
-echo Build failed. Check Python installation and network access.
+if not defined STEP set "STEP=Setup.bat"
+echo [ERROR] Build failed at: %STEP%
+echo Review the error above. Close running MiniMarket instances before rebuilding.
 pause
 exit /b 1

@@ -1,17 +1,18 @@
 # Mini Market
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
+![Version](https://img.shields.io/badge/version-1.1.0-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
 
 **Windows 桌面迷你看盤工具｜台股、美股、台指期、大盤指數**
 
 以 Python / Tkinter 實作的小型桌面行情工具，支援置頂、透明度、單行跑馬燈、自選多分頁與股票搜尋。在不佔用大量桌面空間的情況下觀察行情，不提供交易下單。
 
-目前版本：**v1.0.0（正式穩定版候選）**。以 v0.9 為基礎，保留全部看盤及 Windows 常駐功能，新增行情恢復、設定備份與復原、手動版本檢查、診斷紀錄及 App Icon。Windows 實機與正式行情驗收完成後才建議發布為正式穩定版。
+目前版本：**v1.1.0（發布候選）**。以 v1.0.0 為基礎，保留所有看盤功能，改善 Python 環境安裝／pip 修復、GitHub Releases 自動更新、發布流程。Windows 實機及正式行情驗收完成後再正式發布。
 
 ## 目錄
 
 - [功能總覽](#功能總覽)
-- [快速啟動與 EXE](#快速啟動與-exe)
+- [架設流程（首次安裝、啟動與打包）](#架設流程首次安裝啟動與打包)
+- [GitHub 版本檢查與自動更新](#github-版本檢查與自動更新)
 - [使用手冊](#使用手冊)
 - [行情來源與限制](#行情來源與限制)
 - [設定與資料安全](#設定與資料安全)
@@ -41,7 +42,7 @@
 | 登入啟動 / 單一執行個體 | 需手動啟用登入啟動；同一 Windows 登入工作階段只允許一個 v0.9 以上 App |
 | 資料保存 | 自選清單及設定留在本機；API Key 不寫入設定檔 |
 | 穩定性 | 暫時性連線錯誤有限重試、整批失敗退避、拒絕較舊報價覆蓋 |
-| 維護工具 | 設定匯入／匯出、自動備份、手動 GitHub Release 檢查、循環診斷 log |
+| 維護工具 | 設定匯入／匯出、自動備份、GitHub Release 檢查與確認後自動更新、循環診斷 log |
 
 ### 實際介面（模擬行情）
 
@@ -66,38 +67,159 @@
 ⋮⋮ 台股 ▾ │ 2330 1085 +1.40% 13:31 │ 6202 43.55 +3.20% 13:30 │ ≡
 ```
 
-## 快速啟動與 EXE
+## 架設流程（首次安裝、啟動與打包）
 
-### 方法 A：執行原始碼
+### STEP 1 — 安裝 Python（僅開發／原始碼使用者）
 
-1. 安裝 [Python 3.10 以上（Windows）](https://www.python.org/downloads/windows/)，建議使用 Python 3.12 x64，保留 Tcl/Tk 選項。
-2. 下載或 clone Repository，解壓縮至任意資料夾。
-3. 首次於專案根目錄執行 `py -3 -m pip install -r requirements.txt`（Windows 系統匣需要 pystray、Pillow）。若使用既有 `.venv`，請使用 `.venv\Scripts\python.exe -m pip install -r requirements.txt`。
-4. 雙擊 `Start.bat`；若存在 `.venv`，優先使用該環境。缺少系統匣依賴時仍可開啟一般視窗，但不可縮至系統匣。
-
-也可以在命令列啟動，方便查看錯誤：
+1. 前往 [Python 官方 Windows 下載頁](https://www.python.org/downloads/windows/)，選擇 Python 3.12 的 Windows 64-bit installer。其他版本需 Python 3.10+，且套件有對應 wheel；建議先用 3.12 x64。
+2. 執行安裝程式，勾選 **Add python.exe to PATH**（若有此選項），保留 pip、Python Launcher (`py`)、Tcl/Tk 與 IDLE；可使用 Install Now 或 Customize Installation。公司電腦須遵循安裝及網路權限規範。
+3. 重新開啟 Windows CMD，執行以下命令確認：
 
 ```bat
-py -3 mini_market.py
+py -0p
+py -3.12 --version
+py -3.12 -m pip --version
+py -3.12 -c "import tkinter; print(tkinter.TkVersion)"
 ```
 
-### 方法 B：本機打包 EXE
+若只安裝其他支援版本，將 `py -3.12` 改為 `py -3` 或 `python`。若只使用已發布的 EXE，可跳至 STEP 5，不需要 Python 或 Git。
 
-雙擊 `Build_EXE.bat`。工具會建立 `.venv`、安裝 `requirements-build.txt` 中的 Windows 執行依賴及固定版本的 PyInstaller，再產生 `dist\MiniMarket.exe`。需要網路及安裝 Python 套件的權限。
+### STEP 2 — 取得專案
 
-手動打包（Windows CMD）：
+解壓縮 `MiniMarket_v1.1.0_GitHub.zip` 至可寫入的資料夾，例如 `D:\Tools\MiniMarket`，確認根目錄內有 `Setup.bat`、`Start.bat`、`Build_EXE.bat` 及 `mini_market.py`。不要直接在壓縮檔預覽器執行 BAT。已有 GitHub Repository 也可先安裝 [Git for Windows](https://git-scm.com/download/win)，再 clone：
 
 ```bat
-py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+git clone https://github.com/YOUR_USERNAME/MiniMarket.git
+cd MiniMarket
+```
+
+### STEP 3 — 首次環境建置
+
+雙擊 **`Setup.bat`**，或在根目錄的 CMD 執行：
+
+```bat
+Setup.bat
+```
+
+工具優先使用 Python 3.12，依序檢查 Python/Tk、`.venv`、pip，建立或修復虛擬環境，安裝 `requirements.txt`（pystray / Pillow），最後執行 `pip check`。看到 `[OK] Python environment ready.` 才表示完成。若原有 `.venv` 包含 `pyvenv.cfg` 但 pip 已損壞，會移除並重建；缺少 `pyvenv.cfg` 時則要求人工檢查，避免刪除一般資料夾。重建只影響專案虛擬環境，不影響 `%LOCALAPPDATA%\MiniMarket` 的個人設定。
+
+手動等效指令（Windows CMD，適合除錯）：
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip --version
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip check
+```
+
+### STEP 4 — 啟動 App
+
+雙擊 **`Start.bat`**，它會使用 `.venv\Scripts\pythonw.exe` 開啟視窗。如果缺少依賴，請重新執行 `Setup.bat`。要看完整錯誤，使用 CMD：
+
+```bat
+.venv\Scripts\python.exe mini_market.py
+```
+
+台股及美股可先使用 Yahoo 行情（可能延遲）；台指期需有效 Fugle API Key 與相對應權限。設定方式見 [Fugle API Key](#fugle-api-key)。
+
+### STEP 5 — 本機打包 Windows EXE（或直接下載 Release）
+
+雙擊 **`Build_EXE.bat`**。它會呼叫 `Setup.bat --build`，包含 pip 自動修復及打包依賴安裝，再產生：
+
+```text
+dist/
+├── MiniMarket.exe
+└── SHA256SUMS.txt
+```
+
+關閉正在執行的舊 App 再打包，避免 EXE 被鎖定。使用 CMD 手動打包時，可執行：
+
+```bat
+Setup.bat --build
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
+.venv\Scripts\python.exe -c "import hashlib,pathlib; p=pathlib.Path('dist/MiniMarket.exe'); p.with_name('SHA256SUMS.txt').write_text(hashlib.sha256(p.read_bytes()).hexdigest()+'  MiniMarket.exe\n',encoding='ascii')"
 ```
 
-### 方法 C：GitHub Actions / Releases
+若不需要開發，可從可信任 Repository 的 **Releases** 下載 `MiniMarket.exe` 與 `SHA256SUMS.txt`，存放在可寫入的固定資料夾並校驗後執行；無需安裝 Python。尚未發布時可由 Actions 成功紀錄的 `MiniMarket-Windows-x64` artifact 取得。注意：本原始碼 ZIP 不含預編譯 EXE，實機打包與執行待驗證。
 
-將專案推到 GitHub 後，CI 成功時可至 **Actions → Test and build Windows EXE → 成功的執行紀錄 → Artifacts → MiniMarket-Windows-x64** 下載 EXE 與 SHA-256 校驗檔。若維護者已手動發布 Release，也可由 Releases 下載。
+### STEP 6 — 設定 GitHub 更新來源與日常使用
 
-本專案 ZIP 是原始碼，不內含已編譯的 EXE。EXE 是 Windows x64 單檔打包產物，執行時不需另外安裝 Python；尚未在 Windows 實機驗證。
+首次由 v1.0.0 更新至 v1.1.0 需手動替換 EXE 或更新原始碼並重新 Build。新版啟動後，按 `Ctrl+B`，輸入自己信任的公開 GitHub `owner/repository`，勾選「啟動時自動檢查更新」並儲存，或按「檢查更新」。安裝需確認，且只支援 Windows 單檔 EXE 自動替換。詳見下一章。
+
+| 日常情境 | 執行方式 |
+| --- | --- |
+| 初次安裝 / pip 修復 | `Setup.bat` |
+| 原始碼執行 | `Start.bat` |
+| 本機 EXE 打包 | `Build_EXE.bat`（包含 Setup） |
+| 已打包 EXE 執行 | `dist\MiniMarket.exe` 或 Release 下載的 EXE |
+| GitHub 更新 | `Ctrl+B` → 檢查更新 → 確認安裝 |
+
+### 常見安裝錯誤：pip._vendor.rich
+
+若看見 `ModuleNotFoundError: No module named 'pip._vendor.rich'`，表示 `.venv` 中 pip 不完整，不是 App 原始碼或 rich 外部套件缺失。先結束 App，重新執行 `Setup.bat` 或 `Build_EXE.bat`，它會檢查 `pip --version` 與 `pip install --help`。若自動修復失敗，確認目前路徑為專案根目錄且 `.venv` 僅包含可重建的虛擬環境，再執行：
+
+```bat
+rmdir /s /q .venv
+Setup.bat
+Build_EXE.bat
+```
+
+若仍失敗，確認 Python 安裝完整、網路或企業代理可連線 PyPI，並查看 BAT 顯示的失敗階段。不要以安裝獨立 `rich` 取代修復 pip。
+
+## GitHub 版本檢查與自動更新
+
+### App 端操作
+
+1. 按 `Ctrl+B` 開啟維護視窗，填入實際公開 Repository，例如 `YOUR_USERNAME/MiniMarket`（請使用真實 owner/repository，不是完整網址）。
+2. 點擊「儲存更新設定」，可選擇「啟動時自動檢查更新」，預設不勾選。設定後每次啟動查詢一次，不做週期背景檢查。
+3. 點擊「檢查更新」。App 查詢 `/repos/{owner}/{repo}/releases/latest`，只接受正式數字版本，不安裝 Draft、Pre-release、相同版本或舊版本。
+4. 若發現新版且具備必要附件，確認顯示的 Repository 與版本後按「是」。背景下載、檢查 SHA-256，再儲存設定並啟動獨立更新工具；原 App 正常結束後替換 EXE 並重新啟動。不會修改 Git 工作區、Windows 登入啟動路徑或自選清單。請先關閉其他編輯及通知視窗。
+
+```mermaid
+flowchart TD
+    A[手動或啟動時檢查] --> B[公開 GitHub 最新正式 Release]
+    B --> C{版本較新且附件完整?}
+    C -->|否| D[顯示結果或 Release 連結]
+    C -->|是| E{使用者確認安裝?}
+    E -->|否| D
+    E -->|是| F[下載 EXE 及 SHA256SUMS.txt]
+    F --> G{校驗大小 SHA256 與 x64 PE}
+    G -->|失敗| H[保留舊版]
+    G -->|成功| I[儲存設定 啟動獨立更新工具]
+    I --> J[等待舊程式結束]
+    J --> K[保留舊版備份 並替換 EXE]
+    K --> L[啟動新版]
+    L -->|啟動命令失敗| M[嘗試還原舊版]
+```
+
+![v1.1 維護與更新設定（Linux 虛擬桌面，示範 Repository）](docs/images/update-v11.png)
+
+### Release 附件規格
+
+| 項目 | 要求 |
+| --- | --- |
+| Release tag | `v1.1.0`、`v1.1.1`、`v1.2.0` 等數字正式版本；不得為 Draft / Pre-release |
+| EXE | `MiniMarket.exe`，Windows x64 單檔，大小 ≤ 250 MiB |
+| 校驗檔 | `SHA256SUMS.txt`，包含唯一 `64位十六進位SHA256  MiniMarket.exe` 一行 |
+| Repository | 公開、由使用者信任的發行 Repository；不需 GitHub Token |
+| 安裝目錄 | EXE 保持原名且資料夾可寫入，無需管理員權限 |
+
+程式會檢查附件大小、允許的 GitHub HTTPS 下載主機、SHA-256、可用時的 GitHub asset digest、Windows x64 PE 格式。SHA-256 是完整性檢查，**不是作者簽章或對惡意 Repository 的防護**。目前 EXE 未簽章；只使用你自己控制或信任的 Repository，建議啟用 GitHub 帳號 2FA 並保護正式 tag。不可關閉 Windows 安全防護來強制安裝。
+
+Private Repository 無法匿名讀取 Release；可保留私人原始碼，再建立經授權審查的公開發行 Repository，手動發布同一組已驗證附件。原始碼模式只提供 Release 網頁連結；用 Git 更新原始碼後重新執行 Setup / Build，不會自動覆蓋開發中的程式碼。若更新沒有附件或來源不可用，會保留舊版。
+
+### 更新失敗與手動復原
+
+下載或校驗失敗不會替換 EXE；若 EXE 被其他程序鎖定或目錄不可寫入，更新工具會停止並顯示錯誤。新版啟動命令若立即失敗，會嘗試自動還原；**新版已成功建立程序、但之後崩潰的情況不會自動回滾**。可手動回復：先結束所有 Mini Market 程序，於 EXE 所在目錄的 CMD 執行：
+
+```bat
+copy /Y MiniMarket.exe.bak MiniMarket.exe
+start "" MiniMarket.exe
+```
+
+`.bak` 是上一版可執行檔，不是設定備份；只保留一份。更新過程使用同資料夾 `.minimarket-update-*` 暫存資料夾，正常啟動時會清理超過 24 小時且只含已知更新檔案的舊暫存資料夾。更新期間短暫中斷行情與到價通知，請勿依賴本工具作為唯一交易警示來源。
+
+參考：[GitHub Releases API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)、[Release assets API](https://docs.github.com/en/rest/releases/assets)、[PyInstaller restart](https://pyinstaller.org/en/stable/common-issues-and-pitfalls.html#using-sys-executable-to-spawn-subprocesses-that-outlive-the-application-process-implementing-application-restart)。
 
 ## 使用手冊
 
@@ -118,6 +240,7 @@ py -3 -m venv .venv
 | `Ctrl+Shift+R` | 開啟分頁輪播設定 |
 | `Ctrl+Tab` | 下一分頁 |
 | `Ctrl+Shift+Tab` | 上一分頁 |
+| `Ctrl+B` | 備份及 GitHub 版本更新 |
 | `F5` | 立即更新 |
 | `Esc` | 跑馬燈回到迷你模式 |
 
@@ -357,7 +480,7 @@ Windows 個人設定保存於：
 
 此檔案包含分頁、股票、顯示模式、視窗位置、刷新頻率、透明度、欄位偏好、到價規則、最近觸發紀錄、輪播及常駐偏好等，不需要放在 Repository 內。從 v0.1–v0.3 單一清單升級會自動轉入「分頁 1」，v0.4–v0.9 設定可直接沿用，缺少的欄位、通知、輪播與常駐設定採預設值。更新前建議備份設定；不要使用舊版本覆寫多分頁設定。
 
-### v1.0 備份、復原與版本管理
+### 備份、復原與版本管理
 
 從「設定 → 備份 / 維護 / 版本」、跑馬燈右鍵選單或 `Ctrl+B` 開啟維護視窗。
 
@@ -369,11 +492,11 @@ Windows 個人設定保存於：
 | 自動備份 | `settings.json.bak` 保存上一份有效設定（不是永久歷史紀錄）。採同資料夾暫存檔、flush/fsync、原子替換。 |
 | 損壞復原 | 主檔無法解析或結構不合法時載入有效 `.bak`；損壞檔保留為 `settings.json.corrupt-*`。無有效備份才回到預設值並提示。部分舊版非必要欄位仍依相容規則正規化。 |
 | 診斷記錄 | `minimarket.log`，每檔 256 KiB、最多 2 份輪替備份；記錄設定儲存、背景批次及 GUI 回呼的錯誤類型，不寫入 API Key、URL 或行情內容。 |
-| 檢查更新 | 輸入自己公開 GitHub Repository 的 `owner/repository`，點擊「檢查更新」，以正式 Release 的數字版本比較。只在使用者同意時開啟 Releases，不下載、不執行更新。 |
+| 檢查更新 | 輸入自己公開 GitHub Repository 的 `owner/repository`，點擊「檢查更新」，以正式 Release 的數字版本比較。支援手動／啟動時查詢；Windows EXE 模式經使用者確認後下載、驗證、替換並重新啟動。原始碼模式提供 Release 連結。 |
 
 私有 Repository、尚未建立正式 Release、網路失敗或 API 限流時，更新檢查會顯示失敗；可直接登入 GitHub 查看。未指定預設遠端 Repository，因每個使用者的 GitHub 帳號不同。更新檢查不需要 GitHub Token。參考 [GitHub Releases REST API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。
 
-![維護工具（Linux 虛擬桌面）](docs/images/maintenance-v10.png)
+![v1.0 舊版維護工具（Linux 虛擬桌面；v1.1 增加更新設定及安裝功能）](docs/images/maintenance-v10.png)
 
 ### 行情恢復策略
 
@@ -414,19 +537,23 @@ MiniMarket/
 │   ├── test_v07.py               # 通知、欄位設定、GUI
 │   ├── test_rotation.py          # 輪播策略、計時器、GUI
 │   ├── test_desktop.py           # 常駐策略、模擬系統匣與 Windows kernel
-│   └── test_maintenance.py       # 設定復原、重試、版本檢查與 GUI
+│   ├── test_maintenance.py       # 設定復原、重試、版本檢查與 GUI
+│   └── test_updater.py           # Release、校驗、替換及回滾
 ├── docs/images/                 # 模擬行情介面截圖
 ├── mini_market.py                # 行情、Tkinter App
 ├── windows_integration.py        # Windows tray / Run / Mutex / Event
 ├── maintenance.py                # 原子寫入、有限重試、版本比較
+├── updater.py                    # EXE 更新、校驗、重啟及復原
 ├── assets/                       # App Icon (PNG / ICO)
 ├── requirements.txt              # Windows 執行依賴
+├── Setup.bat                     # 首次安裝與修復虛擬環境
 ├── Start.bat                     # 啟動 App
 ├── Build_EXE.bat                 # 本機 EXE 打包
 ├── requirements-build.txt        # 打包依賴
 ├── VERSION                       # 專案版本
 ├── README.md
 ├── CHANGELOG.md
+├── RELEASE_NOTES.md              # 每次發布的 Release Note
 ├── CONTRIBUTING.md
 ├── .gitignore
 └── .gitattributes
@@ -476,6 +603,7 @@ xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
 | --- | --- |
 | 59 項 v0.9 可執行回歸測試 | PASS（Linux / Xvfb） |
 | 11 項 v1.0 新增測試 | PASS（共 70 項） |
+| 15 項 v1.1 更新單元與 GUI 測試 | PASS（共 85 項，另 1 項跳過） |
 | 1 項 Windows 原生命名 Mutex / Event 測試 | Linux 跳過；已納入 Windows CI，尚未執行 |
 | GitHub-hosted Actions | 尚未推送執行 |
 | Windows 實機 / EXE 打包與執行 | 尚未驗證 |
@@ -483,11 +611,11 @@ xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
 
 ## GitHub 維護與發布
 
-**發布門檻：** 本包為 v1.0.0 候選原始碼，CI 及 Windows 實機驗收、正式行情 API 驗證完成前，請勿宣稱已完成正式穩定版驗收。可先建立 `v1.0.0-rc.1` 測試 tag 或直接使用 Actions artifact；確認後再建立 `v1.0.0` 正式 Release。
+**發布門檻：** 本包為 v1.1.0 候選原始碼，CI、Windows 實機更新及正式行情 API 驗證完成前，請勿宣稱已完成正式穩定版驗收。可先用 Actions artifact；正式 tag 推送後自動建立 Draft Release，驗收後才手動發布。
 
 ### 第一次建立 Repository
 
-建議名稱 `MiniMarket`；先建立 Private Repository，避免意外公開尚未確認授權的程式或個人資料。建立空 Repository（不要預先加入 README、.gitignore 或 License）。
+建議名稱 `MiniMarket`；先建立 Private Repository，避免意外公開尚未確認授權的程式或個人資料。App 自動更新須使用公開 Release，因此可在授權審查後另建公開發行 Repository，或將適合公開的專案改為 Public。建立空 Repository（不要預先加入 README、.gitignore 或 License）。
 
 解壓後，在包含 `README.md` 與 `.github` 的 **MiniMarket 根目錄** 開啟命令列：
 
@@ -496,7 +624,7 @@ git init
 git add .
 git diff --cached --stat
 git diff --cached
-git commit -m "Initial GitHub repository for Mini Market v1.0.0"
+git commit -m "Initial GitHub repository for Mini Market v1.1.0"
 git branch -M main
 git remote add origin https://github.com/YOUR_USERNAME/MiniMarket.git
 git push -u origin main
@@ -508,22 +636,42 @@ git push -u origin main
 
 `.github/workflows/ci.yml` 在 `main` 的 push、PR、`v*` tag push 或手動觸發時運作：
 
-1. Ubuntu runner：安裝虛擬桌面、編譯檢查 Python、執行全部測試（70 項 Linux 可執行；另 1 項 Windows 專用）。
+1. Ubuntu runner：安裝虛擬桌面、編譯檢查 Python、執行全部測試（85 項 Linux 可執行；另 1 項 Windows 專用）。
 2. 測試通過後，Windows x64 runner：執行基本行情單元測試、安裝指定 PyInstaller、打包 EXE、產生 SHA-256 校驗檔。
-3. 上傳 `MiniMarket-Windows-x64` artifact（保存 30 天，仍受 GitHub 方案及政策限制）。不會自動公開 Release。
+3. 上傳 `MiniMarket-Windows-x64` artifact（保存 30 天，仍受 GitHub 方案及政策限制）。正式版本 tag push 會在測試及打包通過後建立 Draft Release，包含 EXE、校驗檔及 RELEASE_NOTES.md 內容；不會自動公開 Release。
 
-工作流程只給 `contents: read` 權限，不需額外 API Key。GitHub Actions 執行方式參考 [官方 Python CI 文件](https://docs.github.com/en/actions/tutorials/build-and-test-code/python) 及 [Artifacts 文件](https://docs.github.com/en/actions/tutorials/store-and-share-data)。
+測試及打包維持 `contents: read`；僅 Draft Release job 使用 `contents: write` 與內建 `github.token`，不需額外 API Key。若組織政策禁止寫入 Release，須手動建立。GitHub Actions 執行方式參考 [官方 Python CI 文件](https://docs.github.com/en/actions/tutorials/build-and-test-code/python) 及 [Artifacts 文件](https://docs.github.com/en/actions/tutorials/store-and-share-data)。
 
 ### 後續開發與版本發布
 
-詳細維護方式見 [CONTRIBUTING.md](CONTRIBUTING.md)，版本記錄見 [CHANGELOG.md](CHANGELOG.md)。更新程式及文件後，提交、推送，再建立對應 tag，例如首次發布：
+每次進版更新 `VERSION`、`maintenance.VERSION`、README、`CHANGELOG.md` 及 `RELEASE_NOTES.md`（當次 Release 的完整文字），確認 tests 後提交、推送。
 
 ```bash
-git tag -a v1.0.0 -m "Mini Market v1.0.0"
-git push origin v1.0.0
+git add .
+git diff --cached --stat
+git commit -m "v1.1.0: Setup repair and GitHub Release auto-update"
+git push origin main
 ```
 
-待 tag 對應的 Actions 成功，下載 EXE 與 SHA256SUMS.txt；Windows 實機測試通過後，在 GitHub 的 Releases 頁面手動建立該 tag 的 Release 並附上兩個檔案。不需將 EXE 或 ZIP commit 到 Git。
+先從 Actions 的成功執行紀錄取得 EXE，完成 Windows 實機驗收後，再建立正式 tag：
+
+```bash
+git tag -a v1.1.0 -m "Mini Market v1.1.0"
+git push origin v1.1.0
+```
+
+正式 tag 的 CI 成功後自動建立 Draft Release。到 Repository → Releases → Draft → Edit，確認：
+
+| 欄位 | 填寫內容 |
+| --- | --- |
+| Tag | `v1.1.0`（已存在） |
+| Release title | `Mini Market v1.1.0` |
+| Description | 完整貼上 [RELEASE_NOTES.md](RELEASE_NOTES.md)（CI 已填入，可人工審核） |
+| Assets | `MiniMarket.exe`、`SHA256SUMS.txt`（保持原名，不是 ZIP） |
+| Pre-release | 正式驗收完成後不要勾選 |
+| Latest release | 正式最新版可設為 latest |
+
+確認後按 **Publish release**。如未自動建立 Draft，手動用相同 tag 建立，從該 tag 的 Actions artifact 上傳兩個附件。不要把 EXE 或 ZIP commit 到 Git；不要修改已發布 tag 或替換舊版附件，修正後應進版。若發布 Repository 和原始碼 Repository 不同，需手動將驗證後附件發布至正確的公開發行 Repository。
 
 在 Windows PowerShell 可核對下載檔案的 SHA-256（在 EXE 所在資料夾執行）：
 
@@ -531,13 +679,16 @@ git push origin v1.0.0
 Get-FileHash .\MiniMarket.exe -Algorithm SHA256
 ```
 
-與 `SHA256SUMS.txt` 比對；校驗檔不等於程式簽章。
+比較 `SHA256SUMS.txt`；校驗檔不等於程式簽章。v1.1.0 已安裝的 App 可自動升級未來正式發布的 v1.1.1/v1.2.0 等版本，前提是附件符合規格；只推送 commit 或 tag 而未發布 Release 不會觸發更新。
 
 ## 常見問題
 
 | 問題 | 處理方式 |
 | --- | --- |
-| Start.bat 無法啟動 | 安裝 Python 及 Tcl/Tk；在 CMD 用 `py -3 mini_market.py` 查看錯誤 |
+| Start.bat 無法啟動 | 先執行 Setup.bat；在 CMD 用 `.venv\Scripts\python.exe mini_market.py` 查看錯誤 |
+| pip._vendor.rich 缺失 | 結束 App，重新執行 Setup.bat 或 Build_EXE.bat；必要時重建 .venv |
+| 更新檢查失敗 | 確認公開 Repository、正式 Release、正確 owner/repository、網路 |
+| 有新版但無法自動安裝 | 使用原名 MiniMarket.exe 的 Windows 單檔版，確認 Release 兩個附件及寫入權限 |
 | 找不到台指期報價 | 檢查 Fugle API Key、期權行情權限與網路 |
 | 股價與券商不同 | 查看報價來源、時間、交易時段與延遲標記 |
 | 搜尋不到股票 | 確認代號或名稱、上市／上櫃後綴，並檢查來源連線 |
@@ -557,7 +708,7 @@ Get-FileHash .\MiniMarket.exe -Algorithm SHA256
 本工具僅供行情觀察，不保證價格即時、完整或正確，不能取代券商正式行情與下單系統。請遵循行情供應商條款及工作場所的軟體使用規定。
 
 
-### v1.0 Windows 實機驗收（發布前）
+### Windows 實機驗收（發布前）
 
 - [ ] Python 原始碼及 EXE 分別啟動，確認右下角 Mini Market 圖示與左鍵 / 右鍵。
 - [ ] 四種模式縮至系統匣再恢復，驗證位置、模式、股票及輪播。
@@ -569,6 +720,9 @@ Get-FileHash .\MiniMarket.exe -Algorithm SHA256
 - [ ] 斷網、恢復網路、API 無權限及限流；確認舊值標記及到價通知沒有誤觸發。
 - [ ] 匯出／匯入設定、損壞主檔復原、無寫入權限、搬移 EXE。
 - [ ] 公開 GitHub Release 查詢、EXE 圖示與 SHA-256 校驗；確認 Windows SmartScreen 行為。
+- [ ] 首次 Setup / Start / Build 及損壞 pip 自動重建；含非 ASCII、空格路徑。
+- [ ] 以 v1.1.0 EXE 及測試 Repository 的較新正式 Release 驗證下載、校驗、替換、重啟、備份及設定保留；測試取消、斷線、校驗不符、唯讀、檔案鎖定及啟動失敗。
+- [ ] GitHub Actions 產生 Draft Release，核對 tag、附件、SHA-256 及 Release Note。
 - [ ] 檢查公司資安規範、行情來源及第三方套件授權後才對外發布。
 
-新增第三方依賴 [pystray](https://pypi.org/project/pystray/)（LGPL-3.0）、[Pillow](https://pypi.org/project/Pillow/)（HPND）。公開或分發 EXE 前請檢查適用授權及重新連結／替換庫等義務；目前 GitHub 建議 Private、正式 Releases 手動審核。
+新增第三方依賴 [pystray](https://pypi.org/project/pystray/)（LGPL-3.0）、[Pillow](https://pypi.org/project/Pillow/)（HPND）。公開或分發 EXE 前請檢查適用授權及重新連結／替換庫等義務；原始碼可維持 Private，公開發行 Repository 須先完成授權審查；正式 Releases 手動審核。

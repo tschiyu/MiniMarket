@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0] - 2026-12-04 (release candidate)
+
+### Added
+- Setup.bat：統一 Python/Tk、虛擬環境及 pip 健康檢查、安裝執行與打包依賴。
+- 公開 GitHub Release 啟動時選用檢查；確認後下載 Windows x64 EXE，驗證 SHA-256、保留舊版、獨立更新工具替換及重新啟動。
+- RELEASE_NOTES.md、正式 tag CI 建立 Draft Release；發布仍需維護者審核。
+
+### Fixed
+- 損壞 pip（pip._vendor.rich 缺失）及舊虛擬環境可自動重建；無 pyvenv.cfg 時不擅自刪除資料夾。
+- 本機 EXE 打包新增 SHA256SUMS.txt；Start.bat 明確提示先完成 Setup。
+
+### Validation
+- 新增更新解析、下載、完整性、替換、還原及設定遷移測試；Windows 真實更新流程、打包及遠端 CI 待驗收。
+
 ## [1.0.0] - 2026-12-04 (release candidate)
 
 ### Application

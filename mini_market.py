@@ -2,6 +2,7 @@
 import os, sys, json, time, math, threading, queue, re, uuid
 import windows_integration as win
 import maintenance as maint
+import updater
 import logging, webbrowser
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -28,6 +29,7 @@ DEFAULT['rotation']=DEFAULT_ROTATION
 DEFAULT_DESKTOP={'minimize_to_tray':True,'close_to_tray':False,'startup_hidden':False}
 DEFAULT['desktop']=DEFAULT_DESKTOP
 DEFAULT['update_repo']=''
+DEFAULT['update_on_start']=False
 LOG=logging.getLogger('MiniMarket')
 CONFIG_NOTICE=''
 
@@ -132,7 +134,7 @@ def normalize_config(saved):
     if not isinstance(cfg['window_geometries'],dict): cfg['window_geometries']={}
     cfg['window_geometries']={k:v for k,v in cfg['window_geometries'].items() if k in ('mini','full','tiny') and valid_geometry(v)}
     cfg['geometry']=valid_geometry(cfg['geometry'],DEFAULT['geometry']); cfg['ticker_geometry']=valid_geometry(cfg['ticker_geometry'])
-    for field in ('top','mono'):
+    for field in ('top','mono','update_on_start'):
         if not isinstance(cfg[field],bool): cfg[field]=DEFAULT[field]
     try: cfg['update_repo']=maint.repo_name(cfg['update_repo']) if cfg['update_repo'] else ''
     except (ValueError,AttributeError,TypeError): cfg['update_repo']=''
@@ -464,7 +466,7 @@ class App:
         self.row_drag=None; self.row_widgets=[]; self.row_canvas=None; self.row_hover=None; self.row_hover_job=None; self.row_scroll=0.; self.row_scroll_page=None
         self.rotation_job=None; self.rotation_due=0.; self.ticker_dragging=False
         self.desktop=desktop; self.instance=instance; self.tray=None; self.tray_messages=queue.Queue(); self.tray_hidden=False; self.desktop_job=None; self.startup_pending=bool(startup and self.cfg['desktop']['startup_hidden']); self.desktop_notice=''
-        self.tray_ready=False; self.save_error=False; self.failed_batches=0
+        self.tray_ready=False; self.save_error=False; self.failed_batches=0; self.update_busy=False; self.update_job=None; self.startup_update_job=None
         root.title('Mini Market'); root.configure(bg=BG);
         try: root.iconphoto(True,tk.PhotoImage(file=str(Path(__file__).resolve().parent/'assets'/'minimarket.png')))
         except tk.TclError: pass
@@ -477,6 +479,8 @@ class App:
             self.desktop_job=root.after(100,self.desktop_poll)
         if CONFIG_NOTICE: root.after(200,lambda: messagebox.showwarning('設定復原',CONFIG_NOTICE,parent=root) if not self.closing else None)
         root.bind('<Control-b>',lambda e:self.maintenance_settings())
+        if self.cfg['update_on_start'] and self.cfg['update_repo']:
+            self.startup_update_job=root.after(2500,self.startup_update)
     def desktop_unmap(self,event):
         if event.widget==self.root and not self.rendering and not self.tray_hidden and self.cfg['desktop']['minimize_to_tray']:
             # Tk's internal unmap for render/withdraw is not a user minimize.
@@ -578,7 +582,7 @@ class App:
     def close(self):
         if self.closing: return
         self.closing=True; self.stop_rotation(); self.stop_ticker(); self.cancel_row_drag(); self.cancel_row_hover()
-        for job in (self.timer,getattr(self,'drain_job',None),self.desktop_job):
+        for job in (self.timer,getattr(self,'drain_job',None),self.desktop_job,self.update_job,self.startup_update_job):
             if job is not None: self.root.after_cancel(job)
         def close_searches(w):
             for child in w.winfo_children():
@@ -1199,26 +1203,89 @@ class App:
         self.button(bar,'匯出設定',export).pack(side='left',padx=5); self.button(bar,'匯入設定',restore).pack(side='left',padx=5)
         self.label(w,'GitHub Repository（owner/repository）',anchor='w').pack(fill='x',padx=12,pady=(8,2))
         repo=tk.StringVar(value=self.cfg['update_repo']); ttk.Entry(w,textvariable=repo).pack(fill='x',padx=12)
-        status=self.label(w,'僅手動查詢公開 Release，不自動下載或安裝。',fg=MUTED,wraplength=400); status.pack(padx=12,pady=8)
-        def check():
+        auto=tk.BooleanVar(value=self.cfg['update_on_start'])
+        def save_update_preferences():
             try: name=maint.repo_name(repo.get())
-            except ValueError as e: status.configure(text=str(e)); return
-            self.cfg['update_repo']=name; self.save(); btn.configure(state='disabled'); status.configure(text='查詢中…'); results=queue.Queue()
-            def worker():
-                try: results.put((maint.check_release(name,data_request),None))
-                except Exception as e: results.put((None,type(e).__name__))
-            def poll():
-                if not w.winfo_exists(): return
-                try: result,error=results.get_nowait()
-                except queue.Empty: w.after(150,poll); return
-                btn.configure(state='normal')
-                if error: status.configure(text='查詢失敗：請確認公開 Repository 有正式 Release 或網路正常。'); return
-                tag,newer,url=result; status.configure(text=('有新版：' if newer else '未發現較新正式版本：')+tag)
-                if newer and messagebox.askyesno('版本更新','開啟 GitHub Releases？（不會自動安裝）',parent=w): webbrowser.open(url)
-            threading.Thread(target=worker,daemon=True).start(); w.after(150,poll)
-        btn=self.button(w,'檢查更新',check); btn.pack(pady=4)
+            except ValueError as e: status.configure(text=str(e)); return False
+            self.cfg['update_repo']=name; self.cfg['update_on_start']=bool(auto.get()); self.save()
+            status.configure(text='更新來源已儲存。'); return not self.save_error
+        ttk.Checkbutton(w,text='啟動時自動檢查更新（安裝前仍需確認）',variable=auto).pack(anchor='w',padx=12,pady=4)
+        status=self.label(w,'Windows EXE 支援下載、校驗及重新啟動；原始碼模式僅提供 Release 連結。',fg=MUTED,wraplength=400); status.pack(padx=12,pady=8)
+        def check():
+            if save_update_preferences(): self.check_for_update(self.cfg['update_repo'],parent=w,status=status,button=btn)
+        actions=tk.Frame(w,bg=BG); actions.pack(pady=4)
+        self.button(actions,'儲存更新設定',save_update_preferences).pack(side='left',padx=4)
+        btn=self.button(actions,'檢查更新',check); btn.pack(side='left',padx=4)
         self.label(w,'本機版本 '+maint.VERSION+' | Ctrl+B 開啟維護',fg=MUTED).pack(pady=6)
         return w
+    def startup_update(self):
+        self.startup_update_job=None
+        if self.cfg['update_on_start'] and self.cfg['update_repo']:
+            self.check_for_update(self.cfg['update_repo'],quiet=True)
+    def check_for_update(self,repo,parent=None,status=None,button=None,quiet=False):
+        """All Tk interaction runs on the main thread; network/download on a worker."""
+        if self.startup_update_job is not None:
+            self.root.after_cancel(self.startup_update_job); self.startup_update_job=None
+        def exists(widget):
+            return widget is not None and widget.winfo_exists()
+        def owner():
+            return parent if exists(parent) else self.root
+        def report(text):
+            if exists(status): status.configure(text=text)
+        if self.closing: return
+        if self.update_busy:
+            report('已有更新工作執行中。'); return
+        self.update_busy=True
+        if exists(button): button.configure(state='disabled')
+        report('查詢 GitHub Release 中…')
+        results=queue.Queue()
+        def run(action):
+            def worker():
+                try: results.put((action(),None))
+                except Exception as e: results.put((None,type(e).__name__))
+            threading.Thread(target=worker,daemon=True).start()
+        def finish(text):
+            self.update_busy=False; self.update_job=None; report(text)
+            if exists(button): button.configure(state='normal')
+        def receive(callback):
+            self.update_job=None
+            if self.closing: return
+            try: value,error=results.get_nowait()
+            except queue.Empty:
+                self.update_job=self.root.after(150,lambda:receive(callback)); return
+            callback(value,error)
+        def failed(text):
+            finish(text)
+            if not quiet or exists(parent): messagebox.showerror('版本更新',text,parent=owner())
+        def downloaded(value,error):
+            if error: failed('下載或校驗失敗（'+error+'），原程式未變更。'); return
+            stage,expected=value
+            # Do not destroy an active editing/modal window or lose unsaved preferences.
+            others=any(isinstance(w,tk.Toplevel) and w is not parent and w.winfo_ismapped() for w in self.root.winfo_children())
+            if others or self.root.grab_current() is not None:
+                finish('請關閉其他編輯或通知視窗後重新檢查更新。'); return
+            self.save()
+            if self.save_error: failed('設定儲存失敗，取消更新。'); return
+            try: updater.start_helper(stage,Path(sys.executable).resolve(),expected)
+            except Exception as e: failed('無法啟動更新工具（'+type(e).__name__+'），原程式未變更。'); return
+            finish('更新已交由獨立工具處理。'); self.close()
+        def checked(info,error):
+            if error:
+                failed('查詢失敗（'+error+'）：請確認公開 Repository、正式 Release 與網路。'); return
+            tag=info['tag']
+            if not info['newer']: finish('未發現較新正式版本：'+tag); return
+            if self.tray_hidden: self.show_from_tray()
+            if not updater.executable_supported() or set(info['assets'])!={updater.EXE,updater.SUM}:
+                finish('有新版 '+tag+'；目前模式或附件不支援自動安裝。')
+                if messagebox.askyesno('版本更新',f'{repo} 有新版 {tag}。開啟 GitHub Release？',parent=owner()): webbrowser.open(info['url'])
+                return
+            if not messagebox.askyesno('版本更新',f'更新來源：{repo}\n目前：{maint.VERSION} → {tag}\n確認信任此 Repository 後，下載並驗證 EXE，完成後自動關閉及重新啟動 App？\n更新期間暫停監控，請先儲存其他編輯內容。',parent=owner()):
+                finish('已取消更新：'+tag); return
+            report('正在下載與驗證新版 EXE…')
+            run(lambda:updater.prepare(info,Path(sys.executable)))
+            receive(downloaded)
+        run(lambda:updater.release_info(repo,data_request)); receive(checked)
+
     def settings(self):
         old=getattr(self,'settings_window',None)
         if old is not None and old.winfo_exists(): old.lift(); return old
@@ -1349,6 +1416,9 @@ class SearchWindow(tk.Toplevel):
         self.status.configure(text=('已加入設定清單，請儲存設定：' if self.parent else '已加入 '+next(p['name'] for p in self.app.cfg['pages'] if p['id']==self.target_id)+'：')+self.selected[2]); self.add.configure(state='disabled')
 
 def main():
+    if '--apply-update' in sys.argv[1:]:
+        return updater.helper_main(sys.argv[2:])
+    if updater.executable_supported(): updater.cleanup_stages(Path(sys.executable))
     try:
         CONFIG.parent.mkdir(parents=True,exist_ok=True)
         handler=RotatingFileHandler(CONFIG.parent/'minimarket.log',maxBytes=256*1024,backupCount=2,encoding='utf-8'); handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s')); LOG.addHandler(handler); LOG.setLevel(logging.INFO)
@@ -1372,4 +1442,4 @@ def main():
     finally:
         if instance: instance.close()
 
-if __name__=='__main__': main()
+if __name__=='__main__': sys.exit(main())

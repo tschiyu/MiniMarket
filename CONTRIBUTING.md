@@ -12,7 +12,7 @@
 
 ## 版本發布
 
-更新 `VERSION`、`CHANGELOG.md`、README 版本號後提交。建立 `vX.Y.Z` tag，推送到 GitHub。確認該 tag 的 Actions 成功後下載 Windows artifact，於 Releases 建立對應 tag 的 release 並手動附上 EXE 和 SHA256SUMS.txt。發佈前應在 Windows 實機執行及檢查來源條款。
+更新 `VERSION`、`maintenance.VERSION`、`CHANGELOG.md`、`RELEASE_NOTES.md`、README 版本號後提交。建立 `vX.Y.Z` tag，推送到 GitHub。確認該 tag 的 Actions 成功後下載 Windows artifact，CI 會為正式 tag 建立 Draft Release，確認 EXE 和 SHA256SUMS.txt 附件及 RELEASE_NOTES.md 正確後手動發布（或手動建立）。發佈前應在 Windows 實機執行及檢查來源條款。
 
 分時資料修改請驗證來源時間、日夜盤日期、合約識別、缺值及快取行為；分時失敗不得覆蓋成功報價。README 截圖使用模擬資料。
 
@@ -23,4 +23,4 @@
 Windows 常駐功能請保持 Tk 主執行緒與系統匣執行緒分離；新增測試使用模擬 tray / registry，不改開發機真正的登入啟動項目。Windows kernel 測試使用隨機命名物件。正式發布前須完成 README 的實機驗收及第三方依賴授權檢查。
 
 
-v1.0 維護功能須測試有限重試、整批失敗退避、舊報價不覆蓋、原子寫入失敗、損壞復原、匯入驗證及正式版本數字比較。更新檢查不得自動執行下載程式。正式發布前確認 `VERSION` 與 `maintenance.VERSION` 一致、README、CHANGELOG、CI 及 Windows 驗收清單，並維持手動 Release。
+v1.0 維護功能須測試有限重試、整批失敗退避、舊報價不覆蓋、原子寫入失敗、損壞復原、匯入驗證及正式版本數字比較。v1.1 更新安裝必須由使用者確認、僅使用信任的公開 Repository 正式 Release，驗證下載大小、SHA-256 與 PE x64 格式後才能替換。不得自動執行未驗證附件或覆寫原始碼。正式發布前確認 `VERSION` 與 `maintenance.VERSION` 一致、README、CHANGELOG、CI 及 Windows 驗收清單，並更新 RELEASE_NOTES.md。正式版本 tag CI 建立 Draft Release，維護者完成驗收後才手動發布。
