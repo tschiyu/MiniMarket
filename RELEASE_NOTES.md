@@ -1,27 +1,19 @@
-## Mini Market v1.1.0
+## Mini Market v1.1.1
 
-本版以 v1.0.0 為基礎，保留台股、美股、台指期、大盤、自選分頁、跑馬燈、到價通知、分時走勢及 Windows 常駐功能，重點改善首次安裝與版本更新流程。
-
-### Added
-- 新增 `Setup.bat`：自動檢查 Python / Tkinter、建立 `.venv` 並安裝執行依賴。
-- GitHub Release 版本檢查：可選擇每次啟動時自動檢查正式版本。
-- Windows x64 單檔 EXE 支援確認後自動下載、SHA-256 驗證、替換及重新啟動。
-- 更新時保留上一版 `MiniMarket.exe.bak`；啟動命令失敗時嘗試自動還原。
-- GitHub Actions 在正式版本 tag 的測試與打包成功後建立 Draft Release，供維護者驗收與發布。
+修正 v1.1.0 在 GitHub 最新正式 Release 使用大寫 V（例如 V1.1.0）時的版本檢查 ValueError。保留既有看盤、設定與自動更新功能。
 
 ### Fixed / Improved
-- 修正 `.venv` 內 pip 不完整（例如 `ModuleNotFoundError: pip._vendor.rich`）造成 Build 失敗：檢查 pip 及安裝命令是否正常，必要時重建虛擬環境。
-- `Build_EXE.bat` 與 `Setup.bat` 共用安裝檢查，並輸出 `SHA256SUMS.txt`。
-- README 新增完整架設流程、GitHub 上傳、正式 Release、更新設定與故障排除說明。
-- 自選清單、分頁、到價規則、顯示偏好及 Windows 常駐設定維持原本本機儲存位置。
+- 支援 `V1.1.1`、`v1.1.1` 及 `1.1.1` 正式數字版本解析；保留 GitHub 原始 tag 大小寫以建立正確下載網址。
+- 改善 GitHub 更新檢查診斷，區分 HTTP 狀態、網路失敗、JSON 或版本格式異常。
+- 若新版 Release 缺少 `MiniMarket.exe` 或 `SHA256SUMS.txt`，提示缺少或不符合規格的附件，禁止自動安裝。
+- GitHub Actions 支援大小寫 V tag，README 補充架設、Actions、Release 附件與故障排除流程。
 
 ### Upgrade / Installation
-- 首次使用或由 v1.0.0 升級：下載本版 EXE 與校驗檔，結束舊 App 後替換 EXE；若使用原始碼，安裝 Python 3.12 x64 後執行 `Setup.bat` → `Start.bat`，或直接執行 `Build_EXE.bat`。
-- 使用 `Ctrl+B` → 輸入公開 Repository 的 `owner/repository` → 儲存更新設定或檢查更新。可啟用啟動時自動檢查；更新安裝仍需確認。
-- 自動安裝僅適用原名 `MiniMarket.exe` 的 Windows 單檔版，且其資料夾可寫入；正式 Release 必須附上 `MiniMarket.exe` 及 `SHA256SUMS.txt`。原始碼模式只提供 Release 連結，不會覆寫 Git 專案。
-- 更新前建議匯出設定。只使用自己信任的 Repository；校驗值並非數位簽章，EXE 尚未簽章。更新重啟期間會短暫中斷行情及通知。
+- 原始碼：安裝 Python 3.12 x64，執行 `Setup.bat` → `Start.bat`，或執行 `Build_EXE.bat` 打包。
+- v1.1.0 可檢查小寫 `v1.1.1` 正式 Release；若無法更新，結束舊 App 後手動替換已驗證的新版 EXE。
+- `Ctrl+B` 設定公開、信任的 Repository（例如 `tschiyu/MiniMarket`）。Release 需附上同一版本 `MiniMarket.exe` 與 `SHA256SUMS.txt`。保留本機設定、分頁及到價通知。
 
 ### Validation / Known Limitations
-- 本包為待實機驗收的發布候選；Linux 模擬行情及 GUI 自動化測試共 85 項通過，1 項 Windows 專用測試跳過。Windows 原生更新替換、重新啟動、實際行情及遠端 Actions 尚待驗證。
-- 自動復原限於啟動命令失敗；新版啟動後才發生崩潰時，須手動由 `.bak` 還原。
-- Private Repository 不支援無 Token 的 App 更新查詢。建議維持 Private 原始碼，若需無 Token 自動更新，另建經授權審查的公開發行 Repository。
+- Linux/Xvfb 模擬行情與 GUI 測試 89 項通過，1 項 Windows 專用測試跳過。
+- Windows 實機更新與正式行情、遠端 Actions 待驗收。ZIP 不含已編譯 EXE；原始碼模式不會自動覆寫 Git 專案。
+- 自動安裝仍需使用者確認；SHA-256 為完整性驗證，非作者簽章。

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1] - 2026-12-04 (release candidate)
+
+### Fixed / Improved
+- 接受正式 tag 的大寫 V 與小寫 v，保留原始 tag 建立 Release 和下載網址。
+- 改善 GitHub HTTP、JSON、網路、版本格式及缺少更新附件的錯誤提示。
+- CI 接受 v* / V* tag 並驗證版本，README 補充 Actions、Release 附件與手動更新排查。
+
+### Validation
+- Linux/Xvfb：89 項通過、1 項 Windows 專用測試跳過；實際 Windows 自動更新及遠端 Actions 待驗收。
+
 ## [1.1.0] - 2026-12-04 (release candidate)
 
 ### Added

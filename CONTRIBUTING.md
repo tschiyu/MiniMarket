@@ -12,7 +12,7 @@
 
 ## 版本發布
 
-更新 `VERSION`、`maintenance.VERSION`、`CHANGELOG.md`、`RELEASE_NOTES.md`、README 版本號後提交。建立 `vX.Y.Z` tag，推送到 GitHub。確認該 tag 的 Actions 成功後下載 Windows artifact，CI 會為正式 tag 建立 Draft Release，確認 EXE 和 SHA256SUMS.txt 附件及 RELEASE_NOTES.md 正確後手動發布（或手動建立）。發佈前應在 Windows 實機執行及檢查來源條款。
+更新 `VERSION`、`maintenance.VERSION`、`CHANGELOG.md`、`RELEASE_NOTES.md`、README 版本號後提交。建立 `vX.Y.Z` tag（建議小寫 v，亦支援大寫 V），推送到 GitHub。確認該 tag 的 Actions 成功後下載 Windows artifact，CI 會為正式 tag 建立 Draft Release，確認 EXE 和 SHA256SUMS.txt 附件及 RELEASE_NOTES.md 正確後手動發布（或手動建立）。發佈前應在 Windows 實機執行及檢查來源條款。
 
 分時資料修改請驗證來源時間、日夜盤日期、合約識別、缺值及快取行為；分時失敗不得覆蓋成功報價。README 截圖使用模擬資料。
 

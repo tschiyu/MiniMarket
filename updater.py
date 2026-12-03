@@ -35,6 +35,7 @@ def executable_supported():
 def release_info(repo, request):
     repo = maint.repo_name(repo)
     raw = request('https://api.github.com/repos/'+repo+'/releases/latest', {'Accept': 'application/vnd.github+json'})
+    if not isinstance(raw, dict): raise ValueError('GitHub Release 回應格式錯誤')
     if raw.get('draft') or raw.get('prerelease'):
         raise ValueError('沒有正式 Release')
     tag = raw.get('tag_name')

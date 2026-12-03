@@ -30,7 +30,25 @@ class UpdateTest(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup); self.root=Path(self.tmp.name); self.target=self.root/u.EXE; self.target.write_bytes(pe(b'old'))
     def test_release_assets_and_version(self):
         raw,_,_=info(); r=u.release_info('owner/MiniMarket',Mock(return_value=raw)); self.assertTrue(r['newer']); self.assertEqual(set(r['assets']),{u.EXE,u.SUM})
-        raw['tag_name']='v1.1.0'; self.assertFalse(u.release_info('owner/MiniMarket',Mock(return_value=raw))['newer'])
+        raw['tag_name']='v'+m.VERSION; self.assertFalse(u.release_info('owner/MiniMarket',Mock(return_value=raw))['newer'])
+    def test_uppercase_tag_preserves_download_path(self):
+        for tag in ('V1.2.0','v1.2.0','1.2.0'):
+            raw,_,_=info(tag); result=u.release_info('owner/MiniMarket',Mock(return_value=raw))
+            self.assertTrue(result['newer']); self.assertEqual(result['tag'],tag)
+            self.assertEqual(result['assets'][u.EXE]['url'],f'https://github.com/owner/MiniMarket/releases/download/{tag}/MiniMarket.exe')
+        raw,_,_=info('V'+m.VERSION); self.assertFalse(u.release_info('owner/MiniMarket',Mock(return_value=raw))['newer'])
+    def test_source_only_release_has_no_install_assets(self):
+        raw,_,_=info('V1.2.0'); raw['assets']=[]
+        result=u.release_info('owner/MiniMarket',Mock(return_value=raw)); self.assertTrue(result['newer']); self.assertEqual(result['assets'],{})
+    def test_version_diagnostics(self):
+        from urllib.error import HTTPError, URLError
+        for bad in ('V1.2.0-rc1','v1..2',None,123):
+            with self.assertRaisesRegex(ValueError,'不支援'): m.version_tuple(bad)
+        self.assertIn('404',m.release_error(HTTPError('https://example.test',404,'Not Found',{},None)))
+        self.assertIn('429',m.release_error(HTTPError('https://example.test',429,'Rate',{},None)))
+        self.assertIn('網路',m.release_error(URLError('offline')))
+        self.assertEqual(m.release_error(ValueError('不支援的正式版本標籤')),'不支援的正式版本標籤')
+        with self.assertRaisesRegex(ValueError,'回應格式'): u.release_info('owner/MiniMarket',Mock(return_value=[]))
     def test_reject_prerelease_and_bad_asset(self):
         raw,_,_=info(); raw['prerelease']=True
         with self.assertRaises(ValueError): u.release_info('owner/MiniMarket',Mock(return_value=raw))
@@ -103,6 +121,11 @@ class UpdateGuiTest(unittest.TestCase):
         with patch('updater.release_info',return_value=self.release),patch('updater.executable_supported',return_value=False),patch('mini_market.messagebox.askyesno',return_value=True),patch('mini_market.webbrowser.open') as browser,patch('updater.prepare') as prep:
             self.app.check_for_update('owner/MiniMarket'); self.pump()
             browser.assert_called_once_with(self.release['url']); prep.assert_not_called()
+    def test_missing_assets_explained(self):
+        release=dict(self.release,assets={})
+        with patch('updater.release_info',return_value=release),patch('updater.executable_supported',return_value=True),patch('mini_market.messagebox.askyesno',return_value=False) as prompt,patch('updater.prepare') as prep:
+            self.app.check_for_update('owner/MiniMarket'); self.pump(); prep.assert_not_called()
+            self.assertIn('SHA256SUMS.txt',prompt.call_args.args[1]); self.assertIn('MiniMarket.exe',prompt.call_args.args[1])
     def test_user_declines_install(self):
         with patch('updater.release_info',return_value=self.release),patch('updater.executable_supported',return_value=True),patch('mini_market.messagebox.askyesno',return_value=False),patch('updater.prepare') as prep:
             self.app.check_for_update('owner/MiniMarket'); self.pump(); prep.assert_not_called()

@@ -1239,10 +1239,10 @@ class App:
         if exists(button): button.configure(state='disabled')
         report('查詢 GitHub Release 中…')
         results=queue.Queue()
-        def run(action):
+        def run(action, release_lookup=False):
             def worker():
                 try: results.put((action(),None))
-                except Exception as e: results.put((None,type(e).__name__))
+                except Exception as e: results.put((None,maint.release_error(e) if release_lookup else type(e).__name__))
             threading.Thread(target=worker,daemon=True).start()
         def finish(text):
             self.update_busy=False; self.update_job=None; report(text)
@@ -1271,20 +1271,22 @@ class App:
             finish('更新已交由獨立工具處理。'); self.close()
         def checked(info,error):
             if error:
-                failed('查詢失敗（'+error+'）：請確認公開 Repository、正式 Release 與網路。'); return
+                failed('查詢失敗：'+error); return
             tag=info['tag']
             if not info['newer']: finish('未發現較新正式版本：'+tag); return
             if self.tray_hidden: self.show_from_tray()
             if not updater.executable_supported() or set(info['assets'])!={updater.EXE,updater.SUM}:
-                finish('有新版 '+tag+'；目前模式或附件不支援自動安裝。')
-                if messagebox.askyesno('版本更新',f'{repo} 有新版 {tag}。開啟 GitHub Release？',parent=owner()): webbrowser.open(info['url'])
+                missing=sorted({updater.EXE,updater.SUM}-set(info['assets']))
+                reason=('缺少或不符合規格的附件：'+ '、'.join(missing)) if missing else '目前是原始碼模式或不支援的 EXE。'
+                finish('有新版 '+tag+'；'+reason)
+                if messagebox.askyesno('版本更新',f'{repo} 有新版 {tag}。\n{reason}\n開啟 GitHub Release？',parent=owner()): webbrowser.open(info['url'])
                 return
             if not messagebox.askyesno('版本更新',f'更新來源：{repo}\n目前：{maint.VERSION} → {tag}\n確認信任此 Repository 後，下載並驗證 EXE，完成後自動關閉及重新啟動 App？\n更新期間暫停監控，請先儲存其他編輯內容。',parent=owner()):
                 finish('已取消更新：'+tag); return
             report('正在下載與驗證新版 EXE…')
             run(lambda:updater.prepare(info,Path(sys.executable)))
             receive(downloaded)
-        run(lambda:updater.release_info(repo,data_request)); receive(checked)
+        run(lambda:updater.release_info(repo,data_request), release_lookup=True); receive(checked)
 
     def settings(self):
         old=getattr(self,'settings_window',None)

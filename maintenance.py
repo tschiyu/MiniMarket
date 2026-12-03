@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 MAX_CONFIG = 2 * 1024 * 1024
 
 
@@ -56,10 +56,25 @@ def retry_request(call, sleep=None):
 
 
 def version_tuple(tag):
-    match = re.fullmatch(r'v?(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?', tag or '')
+    match = re.fullmatch(r'[vV]?(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?', tag if isinstance(tag, str) else '')
     if not match:
         raise ValueError('不支援的正式版本標籤')
     return tuple(int(v or 0) for v in match.groups())
+
+
+def release_error(exc):
+    """Actionable diagnostics without logging remote response bodies or secrets."""
+    if isinstance(exc, HTTPError):
+        return {404:'HTTP 404：Repository 不存在、非公開或尚無正式 Release。',
+                403:'HTTP 403：GitHub 拒絕查詢或 API 已達限額。',
+                429:'HTTP 429：GitHub API 查詢過於頻繁，請稍後再試。'}.get(exc.code, f'HTTP {exc.code}：GitHub 查詢失敗。')
+    if isinstance(exc, json.JSONDecodeError): return 'GitHub 回應不是有效 JSON。'
+    if isinstance(exc, ValueError):
+        if str(exc) in ('不支援的正式版本標籤','沒有正式 Release','請輸入 GitHub owner/repository，例如 myname/MiniMarket','GitHub Release 回應格式錯誤'):
+            return str(exc)
+        return 'ValueError：GitHub 回應資料格式錯誤。'
+    if isinstance(exc, (URLError, TimeoutError, ConnectionError)): return '網路連線失敗或逾時，請確認網路及代理設定。'
+    return type(exc).__name__
 
 
 def repo_name(raw):
