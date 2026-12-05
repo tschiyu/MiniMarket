@@ -465,6 +465,7 @@ class App:
         self.ticker_job=None; self.ticker_offset=0.; self.ticker_period=0; self.ticker_paused=False; self.rendering=False; self.ticker_canvas=None
         self.row_drag=None; self.row_widgets=[]; self.row_canvas=None; self.row_hover=None; self.row_hover_job=None; self.row_scroll=0.; self.row_scroll_page=None
         self.rotation_job=None; self.rotation_due=0.; self.ticker_dragging=False
+        self.alpha_save_job=None; self.alpha_dragging=False; self.alpha_scale=None; self.alpha_label=None
         self.desktop=desktop; self.instance=instance; self.tray=None; self.tray_messages=queue.Queue(); self.tray_hidden=False; self.desktop_job=None; self.startup_pending=bool(startup and self.cfg['desktop']['startup_hidden']); self.desktop_notice=''
         self.tray_ready=False; self.save_error=False; self.failed_batches=0; self.update_busy=False; self.update_job=None; self.startup_update_job=None
         root.title('Mini Market'); root.configure(bg=BG);
@@ -573,6 +574,9 @@ class App:
         else:
             self.cfg['geometry']=g; self.cfg['window_geometries'][mode]=g
     def save(self):
+        # Any explicit settings write also commits the current live opacity.
+        if self.alpha_save_job is not None:
+            self.root.after_cancel(self.alpha_save_job); self.alpha_save_job=None
         try: save_config(self.cfg); self.save_error=False
         except (OSError,ValueError) as exc:
             LOG.error('Settings save failed: %s',type(exc).__name__)
@@ -597,9 +601,48 @@ class App:
         return tk.Label(parent,text=text,bg=kw.pop('bg',BG),fg=kw.pop('fg',FG),font=kw.pop('font',('Microsoft JhengHei UI',9)),**kw)
     def button(self,parent,text,command):
         return tk.Button(parent,text=text,command=command,relief='flat',bd=0,bg=PANEL,fg=FG,activebackground='#3c424d',activeforeground=FG,font=('Microsoft JhengHei UI',9),padx=5,pady=1,takefocus=False)
+    def set_opacity(self,value):
+        """Apply immediately; persist after a short idle period, not on every pixel."""
+        if self.closing: return
+        try: alpha=float(value)
+        except (TypeError,ValueError): return
+        if not math.isfinite(alpha): return
+        alpha=round(max(.5,min(1.,alpha)),2)
+        if self.alpha_label is not None and self.alpha_label.winfo_exists():
+            self.alpha_label.configure(text=f'{round(alpha*100)}%')
+        if alpha==self.cfg['alpha']: return
+        self.root.attributes('-alpha',alpha); self.cfg['alpha']=alpha
+        if self.alpha_save_job is not None: self.root.after_cancel(self.alpha_save_job)
+        self.alpha_save_job=self.root.after(350,self.flush_opacity)
+    def flush_opacity(self,event=None):
+        if self.alpha_save_job is not None:
+            self.root.after_cancel(self.alpha_save_job); self.alpha_save_job=None
+            self.save()
+    def opacity_press(self,event=None):
+        self.alpha_dragging=True
+    def opacity_release(self,event=None):
+        self.alpha_dragging=False
+        self.flush_opacity()
+        if self.cfg['rotation']['enabled']: self.reset_rotation()
+    def opacity_control(self,parent,compact=False,narrow=False):
+        """A persistent control outside the quote rows, including ticker mode."""
+        frame=tk.Frame(parent,bg=BG)
+        if not narrow: self.label(frame,'透明' if compact else '透明度',fg=MUTED,font=('Microsoft JhengHei UI',8)).pack(side='left')
+        self.alpha_scale=ttk.Scale(frame,from_=.5,to=1.,length=48 if narrow else 60 if compact else 94,orient='horizontal',value=self.cfg['alpha'],command=self.set_opacity,takefocus=True)
+        self.alpha_scale.pack(side='left',padx=(3,1))
+        self.alpha_label=self.label(frame,f"{round(self.cfg['alpha']*100)}%",fg=MUTED,width=4,anchor='e',font=('Microsoft JhengHei UI',8)); self.alpha_label.pack(side='left')
+        self.alpha_scale.bind('<ButtonPress-1>',self.opacity_press,add='+')
+        self.alpha_scale.bind('<ButtonRelease-1>',self.opacity_release,add='+')
+        def adjust(event,step):
+            self.alpha_scale.set(max(.5,min(1.,self.cfg['alpha']+step))); return 'break'
+        for key,step in [('<Left>',-.05),('<Down>',-.05),('<Right>',.05),('<Up>',.05)]:
+            self.alpha_scale.bind(key,lambda e,v=step:adjust(e,v))
+        self.alpha_scale.bind('<Home>',lambda e:adjust(e,-1))
+        self.alpha_scale.bind('<End>',lambda e:adjust(e,1))
+        return frame
     def render(self,resize=True):
         if self.tray_hidden: return
-        r=self.root; mode=self.cfg['mode']; self.rendering=True; self.ticker_dragging=False; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
+        r=self.root; mode=self.cfg['mode']; self.rendering=True; self.ticker_dragging=False; self.alpha_dragging=False; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
         if bool(r.overrideredirect()) != (mode=='ticker'):
             r.withdraw(); r.overrideredirect(mode=='ticker'); r.deiconify()
         r.attributes('-topmost',self.cfg['top']); r.attributes('-alpha',self.cfg['alpha'])
@@ -617,8 +660,10 @@ class App:
         pagebtn=self.button(bar,self.page_caption()+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left')
         for txt,fn in ([('縮至匣',self.hide_to_tray)] if self.desktop else [])+[('設定',self.settings),('＋',self.search),('模式',self.cycle_mode),('置頂✓' if self.cfg['top'] else '置頂',self.toggle_top),('↻',self.refresh)]: self.button(bar,txt,fn).pack(side='right',padx=1)
         if mode!='tiny': self.render_tabs(r)
+        footer=tk.Frame(r,bg=BG); footer.pack(side='bottom',fill='x',padx=5,pady=(1,2))
+        self.opacity_control(footer).pack(side='right')
+        self.status=self.label(footer,'',fg=MUTED,font=('Microsoft JhengHei UI',8),anchor='w'); self.status.pack(side='left',fill='x',expand=True)
         self.body=tk.Frame(r,bg=BG); self.body.pack(fill='both',expand=True,padx=5)
-        self.status=self.label(r,'',fg=MUTED,font=('Microsoft JhengHei UI',8),anchor='w'); self.status.pack(fill='x',padx=5,pady=(1,2))
         self.draw(); r.update_idletasks(); self.rendering=False; self.remember_geometry()
     def page_caption(self):
         name=active_page(self.cfg)['name']; return ('↻ ' if self.cfg['rotation']['enabled'] else '')+(name if len(name)<=7 else name[:6]+'…')
@@ -696,7 +741,7 @@ class App:
             self.rotation_job=self.root.after(250,self.rotation_tick)
     def rotation_blocked(self):
         # Do not destroy widgets or change selection during an interaction.
-        if self.row_drag is not None or self.ticker_dragging or self.rendering: return True
+        if self.row_drag is not None or self.ticker_dragging or self.alpha_dragging or self.rendering: return True
         if self.root.grab_current() is not None: return True
         def open_popup(w):
             for child in w.winfo_children():
@@ -914,7 +959,10 @@ class App:
         handle.bind('<ButtonPress-1>',self.ticker_drag_start); handle.bind('<B1-Motion>',self.ticker_drag); handle.bind('<ButtonRelease-1>',self.ticker_drag_end)
         menu=self.button(bar,'≡',lambda:self.ticker_menu(menu.winfo_rootx(),menu.winfo_rooty()+menu.winfo_height())); menu.pack(side='right',fill='y')
         pagebtn=self.button(bar,self.page_caption()+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left',fill='y')
-        self.status=self.label(bar,'',fg=MUTED,font=('Microsoft JhengHei UI',8),padx=5); self.status.pack(side='right',fill='y')
+        narrow=width<=420
+        self.opacity_control(bar,compact=True,narrow=narrow).pack(side='right',padx=(1,3),fill='y')
+        self.status=self.label(bar,'',fg=MUTED,font=('Microsoft JhengHei UI',8),padx=5)
+        if not narrow: self.status.pack(side='right',fill='y')
         self.ticker_canvas=tk.Canvas(bar,bg=BG,highlightthickness=0,bd=0,takefocus=True); self.ticker_canvas.pack(side='left',fill='both',expand=True)
         self.ticker_canvas.bind('<Configure>',lambda e:self.draw_ticker())
         self.ticker_canvas.bind('<Button-1>',self.ticker_click)
@@ -1301,11 +1349,11 @@ class App:
             t.delete('1.0','end'); t.insert('1.0',combined)
         self.button(searchbar,'＋ 搜尋代號或名稱',lambda:SearchWindow(self,staged_add,w)).pack(side='left'); self.button(searchbar,'顯示欄位',self.display_settings).pack(side='right'); self.button(searchbar,'到價通知',self.alert_manager).pack(side='right',padx=3); self.button(searchbar,'輪播',self.rotation_settings).pack(side='right'); self.button(w,'Windows 常駐設定',self.desktop_settings).pack(anchor='e',padx=10,pady=3); self.button(w,'備份 / 維護 / 版本',lambda:(w.destroy(),self.maintenance_settings())).pack(anchor='e',padx=10,pady=3)
         t=tk.Text(w,height=13,bg=PANEL,fg=FG,insertbackground=FG,font=('Microsoft JhengHei UI',10)); t.pack(fill='both',expand=True,padx=10,pady=5); t.insert('1.0','\n'.join('|'.join(i) for i in self.cfg['items']))
-        v=tk.StringVar(value=str(self.cfg['interval'])); a=tk.DoubleVar(value=self.cfg['alpha']); mono=tk.BooleanVar(value=self.cfg['mono']); key=tk.StringVar(value=self.key)
+        v=tk.StringVar(value=str(self.cfg['interval'])); mono=tk.BooleanVar(value=self.cfg['mono']); key=tk.StringVar(value=self.key)
         def line(label):
             f=tk.Frame(w,bg=BG); f.pack(fill='x',padx=10,pady=3); self.label(f,label).pack(side='left'); return f
         f=line('查詢間隔（15–600 秒）'); ttk.Entry(f,textvariable=v,width=8).pack(side='right')
-        f=line('透明度'); ttk.Scale(f,from_=.5,to=1,variable=a).pack(side='right')
+        self.label(w,'透明度請直接使用主視窗滑桿（即時生效、自動儲存）。',fg=MUTED,anchor='w').pack(fill='x',padx=10,pady=3)
         tw=tk.StringVar(value=str(self.cfg['ticker_width'])); ts=tk.StringVar(value=str(self.cfg['ticker_speed']))
         f=line('跑馬燈寬度（320–2400 px）'); ttk.Entry(f,textvariable=tw,width=8).pack(side='right')
         f=line('跑馬燈速度（15–180 px/秒）'); ttk.Entry(f,textvariable=ts,width=8).pack(side='right')
@@ -1319,7 +1367,7 @@ class App:
             except Exception as e: messagebox.showerror('設定錯誤',str(e),parent=w); return
             page['items']=items
             if target_id==self.cfg['active_page']: self.cfg['items']=items; self.cfg['index']=0
-            self.cfg.update(interval=interval,alpha=round(a.get(),2),mono=mono.get(),ticker_width=width,ticker_speed=speed); self.key=key.get().strip(); self.generation+=1; self.quotes={}; self.errors={}; self.save(); w.destroy(); self.render(False); self.refresh()
+            self.cfg.update(interval=interval,mono=mono.get(),ticker_width=width,ticker_speed=speed); self.key=key.get().strip(); self.generation+=1; self.quotes={}; self.errors={}; self.save(); w.destroy(); self.render(False); self.refresh()
         self.button(w,'儲存並更新',apply).pack(pady=8); return w
 
 class SearchWindow(tk.Toplevel):

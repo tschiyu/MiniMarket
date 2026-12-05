@@ -1,19 +1,19 @@
-## Mini Market v1.1.1
+## Mini Market v1.1.2
 
-修正 v1.1.0 在 GitHub 最新正式 Release 使用大寫 V（例如 V1.1.0）時的版本檢查 ValueError。保留既有看盤、設定與自動更新功能。
-
-### Fixed / Improved
-- 支援 `V1.1.1`、`v1.1.1` 及 `1.1.1` 正式數字版本解析；保留 GitHub 原始 tag 大小寫以建立正確下載網址。
-- 改善 GitHub 更新檢查診斷，區分 HTTP 狀態、網路失敗、JSON 或版本格式異常。
-- 若新版 Release 缺少 `MiniMarket.exe` 或 `SHA256SUMS.txt`，提示缺少或不符合規格的附件，禁止自動安裝。
-- GitHub Actions 支援大小寫 V tag，README 補充架設、Actions、Release 附件與故障排除流程。
+### Added / Improved
+- 四種顯示模式（Mini / Full / Single / Ticker）新增主視窗透明度滑桿，不需開啟設定。
+- 拖動滑桿立即生效，支援 50–100% 透明度及百分比顯示；放開後自動保存，鍵盤調整亦自動保存。
+- 四種模式共用原本的透明度設定，重新啟動、切換模式或恢復視窗後保留最後值。
+- 調整透明度不觸發行情重新查詢；拖曳時暫停自動輪播，避免操作被切頁打斷。
+- 窄版跑馬燈使用精簡滑桿，保留股票顯示空間（420 px 以下隱藏固定查詢時間區）。
+- 移除設定視窗內原先需要按儲存的透明度欄位，避免舊值覆蓋即時設定。
+- README 同步更新架設流程、操作說明及實際模擬行情截圖；保留 GitHub 自動更新功能。
 
 ### Upgrade / Installation
+- v1.1.1 使用者可在 `Ctrl+B` 設定 `tschiyu/MiniMarket` 並檢查正式 Release，確認後更新。需附上同一版本的 `MiniMarket.exe` 與 `SHA256SUMS.txt`。
 - 原始碼：安裝 Python 3.12 x64，執行 `Setup.bat` → `Start.bat`，或執行 `Build_EXE.bat` 打包。
-- v1.1.0 可檢查小寫 `v1.1.1` 正式 Release；若無法更新，結束舊 App 後手動替換已驗證的新版 EXE。
-- `Ctrl+B` 設定公開、信任的 Repository（例如 `tschiyu/MiniMarket`）。Release 需附上同一版本 `MiniMarket.exe` 與 `SHA256SUMS.txt`。保留本機設定、分頁及到價通知。
+- 原本的自選清單、分頁、到價規則及個人設定均可沿用。
 
 ### Validation / Known Limitations
-- Linux/Xvfb 模擬行情與 GUI 測試 89 項通過，1 項 Windows 專用測試跳過。
-- Windows 實機更新與正式行情、遠端 Actions 待驗收。ZIP 不含已編譯 EXE；原始碼模式不會自動覆寫 Git 專案。
-- 自動安裝仍需使用者確認；SHA-256 為完整性驗證，非作者簽章。
+- Linux/Xvfb：96 項自動化測試通過，1 項 Windows 專用測試跳過。
+- Windows 實際視窗透明效果、EXE 打包、自動更新、正式行情及遠端 Actions 仍待驗收。ZIP 不含預先編譯 EXE。

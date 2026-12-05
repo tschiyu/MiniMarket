@@ -1,12 +1,12 @@
 # Mini Market
 
-![Version](https://img.shields.io/badge/version-1.1.1-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
+![Version](https://img.shields.io/badge/version-1.1.2-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
 
 **Windows 桌面迷你看盤工具｜台股、美股、台指期、大盤指數**
 
 以 Python / Tkinter 實作的小型桌面行情工具，支援置頂、透明度、單行跑馬燈、自選多分頁與股票搜尋。在不佔用大量桌面空間的情況下觀察行情，不提供交易下單。
 
-目前版本：**v1.1.1（發布候選）**。修正 v1.1.0 不支援大寫 V 版本標籤的問題，改善更新診斷與 Release 發布流程，保留所有看盤功能。Windows 實機及正式行情驗收完成後再正式發布。
+目前版本：**v1.1.2（發布候選）**。四種顯示模式新增主視窗透明度滑桿，即時調整並自動保存；保留所有看盤功能、環境修復及 GitHub 更新機制。Windows 實機及正式行情驗收完成後再正式發布。
 
 ## 目錄
 
@@ -34,7 +34,7 @@
 | 快速管理 | 滑鼠移入顯示 ×；拖曳左側把手排序 |
 | 高 / 低與迷你走勢 | 迷你、詳細模式與搜尋預覽；5 分 K 收盤價、昨收參考線 |
 | 行情時間 | 顯示個別來源時間，與本機查詢時間分開 |
-| 視窗設定 | 置頂、透明度、單色、保存位置及大小 |
+| 視窗設定 | 置頂、主視窗透明度滑桿（即時生效、自動儲存）、單色、保存位置及大小 |
 | 自動查詢 | 預設 30 秒，完成一輪後再計時，輪詢目前頁及啟用的到價規則 |
 | 到價通知 | ≥ / ≤ 條件、一次性彈窗、選用提示音、暫停、重新啟用與觸發紀錄 |
 | 自訂顯示欄位 | 四種模式各自勾選欄位；清單字體、列上下留白與走勢寬度 |
@@ -86,7 +86,7 @@ py -3.12 -c "import tkinter; print(tkinter.TkVersion)"
 
 ### STEP 2 — 取得專案
 
-解壓縮 `MiniMarket_v1.1.1_GitHub.zip` 至可寫入的資料夾，例如 `D:\Tools\MiniMarket`，確認根目錄內有 `Setup.bat`、`Start.bat`、`Build_EXE.bat` 及 `mini_market.py`。不要直接在壓縮檔預覽器執行 BAT。已有 GitHub Repository 也可先安裝 [Git for Windows](https://git-scm.com/download/win)，再 clone：
+解壓縮 `MiniMarket_v1.1.2_GitHub.zip` 至可寫入的資料夾，例如 `D:\Tools\MiniMarket`，確認根目錄內有 `Setup.bat`、`Start.bat`、`Build_EXE.bat` 及 `mini_market.py`。不要直接在壓縮檔預覽器執行 BAT。已有 GitHub Repository 也可先安裝 [Git for Windows](https://git-scm.com/download/win)，再 clone：
 
 ```bat
 git clone https://github.com/YOUR_USERNAME/MiniMarket.git
@@ -257,11 +257,25 @@ start "" MiniMarket.exe
 - 模式按鈕 / Ctrl+M：迷你 → 單檔 → 詳細 → 單行橫向跑馬燈 → 迷你。
 - 單檔模式 ›：切換商品。點擊任何報價列：查看來源、時間、錯誤。
 - 置頂 / Ctrl+T：開關視窗置頂。F5：立即重新查詢。
-- 設定 / Ctrl+,：自選清單、查詢間隔、透明度、單色、Fugle key。
+- 設定 / Ctrl+,：自選清單、查詢間隔、單色、Fugle key。透明度已移至主視窗。
 - 一般模式可拖曳標題列移動視窗，使用系統視窗邊框調整尺寸。
 - 跑馬燈模式請使用左側 ⋮⋮ 拖曳把手移動，右側 ≡ 或滑鼠右鍵開啟選單。
 - 設定保存於 %LOCALAPPDATA%\MiniMarket\settings.json。
 - API Key 不寫入設定檔。可由環境變數 FUGLE_API_KEY 提供，或每次於設定輸入。
+
+### 主視窗透明度即時調整（v1.1.2）
+
+- Mini、Single、Full：主視窗底部右側「透明度」滑桿；Ticker：右側選單旁的短滑桿。
+- 直接拖動即可調整整個主視窗的透明度（50–100%，1% 精度），旁邊顯示百分比。100% 為完全不透明，50% 為半透明。不需開啟設定或點擊儲存。
+- 放開滑鼠即保存，鍵盤或其他變更停止約 350 ms 也會自動儲存；正常結束 App 時會保存最後數值。四種模式共用透明度，舊版 `alpha` 設定直接沿用。
+- 滑桿取得焦點後可使用方向鍵每次調整 5%，Home / End 設為 50% / 100%。
+- 調整時不重新查詢行情或重建股票列；分頁輪播在拖動期間暫停，放開後重新計時。
+- 跑馬燈寬度 420 px 以下以精簡滑桿和百分比呈現，隱藏固定的「查詢時間」狀態區以保留股票顯示空間；個別行情時間欄位不變。
+- 下圖是 Linux/Xvfb 模擬報價實際截圖；無桌面合成器時不能呈現真實半透明效果，Windows 仍需實機驗收。
+
+![主視窗底部透明度滑桿](docs/images/opacity-v112.png)
+
+![跑馬燈右側透明度滑桿](docs/images/opacity-ticker-v112.png)
 
 ### Windows 系統匣與登入啟動（v0.9）
 
@@ -546,7 +560,8 @@ MiniMarket/
 │   ├── test_rotation.py          # 輪播策略、計時器、GUI
 │   ├── test_desktop.py           # 常駐策略、模擬系統匣與 Windows kernel
 │   ├── test_maintenance.py       # 設定復原、重試、版本檢查與 GUI
-│   └── test_updater.py           # Release、校驗、替換及回滾
+│   ├── test_updater.py           # Release、校驗、替換及回滾
+│   └── test_opacity.py           # 即時透明度、儲存與四模式 GUI
 ├── docs/images/                 # 模擬行情介面截圖
 ├── mini_market.py                # 行情、Tkinter App
 ├── windows_integration.py        # Windows tray / Run / Mutex / Event
@@ -613,6 +628,7 @@ xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
 | 11 項 v1.0 新增測試 | PASS（共 70 項） |
 | 15 項 v1.1 更新單元與 GUI 測試 | PASS（共 85 項，另 1 項跳過） |
 | 4 項 v1.1.1 新增測試 | PASS（共 89 項，另 1 項跳過） |
+| 7 項 v1.1.2 新增透明度 GUI 測試 | PASS（共 96 項，另 1 項跳過） |
 | 1 項 Windows 原生命名 Mutex / Event 測試 | Linux 跳過；已納入 Windows CI，尚未執行 |
 | GitHub-hosted Actions | 尚未推送執行 |
 | Windows 實機 / EXE 打包與執行 | 尚未驗證 |
@@ -620,7 +636,7 @@ xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
 
 ## GitHub 維護與發布
 
-**發布門檻：** 本包為 v1.1.1 候選原始碼，CI、Windows 實機更新及正式行情 API 驗證完成前，請勿宣稱已完成正式穩定版驗收。可先用 Actions artifact；正式 tag 推送後自動建立 Draft Release，驗收後才手動發布。
+**發布門檻：** 本包為 v1.1.2 候選原始碼，CI、Windows 實機更新及正式行情 API 驗證完成前，請勿宣稱已完成正式穩定版驗收。可先用 Actions artifact；正式 tag 推送後自動建立 Draft Release，驗收後才手動發布。
 
 ### 第一次建立 Repository
 
@@ -633,7 +649,7 @@ git init
 git add .
 git diff --cached --stat
 git diff --cached
-git commit -m "Initial GitHub repository for Mini Market v1.1.1"
+git commit -m "Initial GitHub repository for Mini Market v1.1.2"
 git branch -M main
 git remote add origin https://github.com/YOUR_USERNAME/MiniMarket.git
 git push -u origin main
@@ -645,7 +661,7 @@ git push -u origin main
 
 `.github/workflows/ci.yml` 在 `main` 的 push、PR、`v*` / `V*` tag push 或手動觸發時運作：
 
-1. Ubuntu runner：安裝虛擬桌面、編譯檢查 Python、執行全部測試（89 項 Linux 可執行；另 1 項 Windows 專用）。
+1. Ubuntu runner：安裝虛擬桌面、編譯檢查 Python、執行全部測試（96 項 Linux 可執行；另 1 項 Windows 專用）。
 2. 測試通過後，Windows x64 runner：執行基本行情單元測試、安裝指定 PyInstaller、打包 EXE、產生 SHA-256 校驗檔。
 3. 上傳 `MiniMarket-Windows-x64` artifact（保存 30 天，仍受 GitHub 方案及政策限制）。正式版本 tag push 會在測試及打包通過後建立 Draft Release，包含 EXE、校驗檔及 RELEASE_NOTES.md 內容；不會自動公開 Release。
 
@@ -658,23 +674,23 @@ git push -u origin main
 ```bash
 git add .
 git diff --cached --stat
-git commit -m "v1.1.1: Fix uppercase release tags and update diagnostics"
+git commit -m "v1.1.2: Add live opacity controls to all display modes"
 git push origin main
 ```
 
 先從 Actions 的成功執行紀錄取得 EXE，完成 Windows 實機驗收後，再建立正式 tag：
 
 ```bash
-git tag -a v1.1.1 -m "Mini Market v1.1.1"
-git push origin v1.1.1
+git tag -a v1.1.2 -m "Mini Market v1.1.2"
+git push origin v1.1.2
 ```
 
 正式 tag 的 CI 成功後自動建立 Draft Release。到 Repository → Releases → Draft → Edit，確認：
 
 | 欄位 | 填寫內容 |
 | --- | --- |
-| Tag | `v1.1.1`（已存在） |
-| Release title | `Mini Market v1.1.1` |
+| Tag | `v1.1.2`（已建立） |
+| Release title | `Mini Market v1.1.2` |
 | Description | 完整貼上 [RELEASE_NOTES.md](RELEASE_NOTES.md)（CI 已填入，可人工審核） |
 | Assets | `MiniMarket.exe`、`SHA256SUMS.txt`（保持原名，不是 ZIP） |
 | Pre-release | 正式驗收完成後不要勾選 |
@@ -688,7 +704,7 @@ git push origin v1.1.1
 Get-FileHash .\MiniMarket.exe -Algorithm SHA256
 ```
 
-比較 `SHA256SUMS.txt`；校驗檔不等於程式簽章。v1.1.1 已安裝的 App 可自動升級未來正式發布的 v1.1.2/v1.2.0 等版本，前提是附件符合規格；只推送 commit 或 tag 而未發布 Release 不會觸發更新。
+比較 `SHA256SUMS.txt`；校驗檔不等於程式簽章。v1.1.1 已安裝的 App 可自動升級正式發布的 v1.1.2；v1.1.2 可升級後續正式版本，前提是附件符合規格；只推送 commit 或 tag 而未發布 Release 不會觸發更新。
 
 ## 常見問題
 
@@ -721,6 +737,7 @@ Get-FileHash .\MiniMarket.exe -Algorithm SHA256
 
 - [ ] Python 原始碼及 EXE 分別啟動，確認右下角 Mini Market 圖示與左鍵 / 右鍵。
 - [ ] 四種模式縮至系統匣再恢復，驗證位置、模式、股票及輪播。
+- [ ] 四種模式直接拖動透明度滑桿，驗證實際視窗 50–100% 半透明效果、放開即保存、重啟恢復及 320 px 跑馬燈。
 - [ ] 最小化與 X 行為符合設定，系統匣失敗時不會失去主視窗。
 - [ ] 已縮至匣時重複執行，只有一個邏輯 App；確認沒有重複 API 查詢。
 - [ ] 啟用 / 停用登入啟動，登出再登入或重開機確認行為；含空格路徑。

@@ -24,3 +24,5 @@ Windows 常駐功能請保持 Tk 主執行緒與系統匣執行緒分離；新�
 
 
 v1.0 維護功能須測試有限重試、整批失敗退避、舊報價不覆蓋、原子寫入失敗、損壞復原、匯入驗證及正式版本數字比較。v1.1 更新安裝必須由使用者確認、僅使用信任的公開 Repository 正式 Release，驗證下載大小、SHA-256 與 PE x64 格式後才能替換。不得自動執行未驗證附件或覆寫原始碼。正式發布前確認 `VERSION` 與 `maintenance.VERSION` 一致、README、CHANGELOG、CI 及 Windows 驗收清單，並更新 RELEASE_NOTES.md。正式版本 tag CI 建立 Draft Release，維護者完成驗收後才手動發布。
+
+透明度修改須驗證四種模式的滑桿、即時 alpha 設定、延遲合併寫入、滑鼠放開保存、輪播暫停、窄版跑馬燈、舊設定相容與結束保存；Linux/Xvfb 不代表 Windows 合成器半透明效果已驗收。
