@@ -38,3 +38,9 @@ MiniMarket-settings*.json
 .minimarket-update-*/
 MiniMarket.exe.bak
 
+# V2.2 personal layout exports
+MiniMarket-layouts*.json
+
+# V2.4 local transaction result / recovery snapshots
+update-result.json
+*.update-restore.tmp
