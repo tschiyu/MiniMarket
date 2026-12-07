@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 import maintenance as maint
+import update_health as health
+import windows_integration as win
 
 EXE = 'MiniMarket.exe'
 SUM = 'SHA256SUMS.txt'
@@ -128,6 +130,7 @@ def prepare(info, target, fetch=download):
         actual=fetch(info['assets'][EXE],stage/EXE,MAX_EXE)
         if expected!=actual or sha256(stage/EXE)!=expected or not is_pe(stage/EXE): raise ValueError('EXE 校驗失敗或不是 Windows x64 執行檔')
         shutil.copyfile(target,stage/HELPER)
+        health.make_manifest(stage,info['tag'],expected,info['repo'])
         return stage,expected
     except Exception:
         shutil.rmtree(stage,ignore_errors=True); raise
@@ -184,6 +187,55 @@ def install(stage,target,expected,launch=spawn,replace=replace_retry):
     return backup
 
 
+class UpdateRolledBack(RuntimeError): pass
+class UpdateUnchanged(RuntimeError): pass
+
+
+def install_transaction(stage,target,expected,config,launch=health.WindowsJob,replace=replace_retry,wait=health.await_health):
+    """Install only after verified backup; never report success before matching health receipt."""
+    stage,target,config=Path(stage),Path(target),Path(config)
+    try:
+        d=health.manifest(stage); new=stage/EXE
+        if d['previous']!=maint.VERSION or d['digest']!=expected or sha256(new)!=expected or not is_pe(new):
+            raise ValueError('安裝前再次校驗失敗')
+        state=health.snapshot(stage,config)
+        backup=target.with_name(target.name+'.bak'); tmp=stage/'previous.tmp'
+        shutil.copyfile(target,tmp); replace(tmp,backup)
+        old_digest=sha256(backup)
+        health.record(config,d,'prepared')
+        replace(new,target)
+    except Exception as exc:
+        # No successful atomic replacement yet; original executable remains in place.
+        try: health.record(config,d,'unchanged',type(exc).__name__)
+        except (OSError,ValueError,UnboundLocalError): pass
+        raise UpdateUnchanged('更新前置作業失敗，原程式未替換') from exc
+    process=None
+    try:
+        health.record(config,d,'testing')
+        process=launch([target,'--update-health',str(stage),d['token']],target.parent)
+        wait(stage,d,process)
+        if not health.matches(stage/health.HEALTH,d) or process.poll() is not None:
+            raise RuntimeError('startup-unconfirmed')
+        health.record(config,d,'healthy')
+        maint.atomic_json(stage/health.COMMIT,health.receipt(d))
+        return backup
+    except Exception as exc:
+        reason='startup-timeout' if isinstance(exc,TimeoutError) else 'startup-failed'
+        try:
+            if process is not None: process.stop()
+            if sha256(backup)!=old_digest: raise ValueError('Backup changed')
+            shutil.copyfile(backup,tmp); replace(tmp,target)
+            health.restore(stage,config,state,replace)
+            health.record(config,d,'rolled-back',reason)
+        except Exception as rollback_error:
+            try: health.record(config,d,'manual-recovery',type(rollback_error).__name__)
+            except OSError: pass
+            raise RuntimeError('自動復原未完成，請保留暫存及備份檔並手動復原') from rollback_error
+        raise UpdateRolledBack('新版健康確認失敗，已還原舊版與設定') from exc
+    finally:
+        if process is not None: process.close()
+
+
 def helper_main(args):
     if sys.platform!='win32' or not getattr(sys,'frozen',False): return 1
     try:
@@ -192,10 +244,19 @@ def helper_main(args):
         if (Path(sys.executable).name!=HELPER or target.name.lower()!=EXE.lower() or stage.parent!=target.parent or not stage.name.startswith(PREFIX) or not target.is_file()): raise ValueError('更新路徑不合法')
         pid=int(args[1]); expected=args[2]
         if pid<=0: raise ValueError('更新程序 ID 不合法')
-        wait_for_exit(pid)
-        install(stage,target,expected)
-        # Helper is still mapped by Windows; cleanup on later startup.
-        (stage/SUM).unlink(missing_ok=True)
+        gate=win.SingleInstance(health.GATE)
+        if not gate.primary:
+            gate.close(); raise RuntimeError('另一個更新正在執行')
+        config=Path(os.getenv('LOCALAPPDATA',str(Path.home())))/'MiniMarket'/'settings.json'
+        try:
+            wait_for_exit(pid)
+            install_transaction(stage,target,expected,config)
+        except (UpdateRolledBack,UpdateUnchanged):
+            gate.close()
+            try: spawn([target,'--rollback-restart'],target.parent)
+            except OSError: pass
+            raise
+        finally: gate.close()
         return 0
     except Exception as e:
         ctypes.windll.user32.MessageBoxW(None,'更新未完成：'+str(e)+'\n請確認原程式或備份檔，必要時重新開啟 MiniMarket.exe。','Mini Market',0x10)
@@ -208,8 +269,10 @@ def cleanup_stages(target, now=None):
     for stage in Path(target).parent.glob(PREFIX+'*'):
         try:
             if stage.is_symlink() or not stage.is_dir() or now-stage.stat().st_mtime<86400: continue
+            # Never discard an uncommitted transaction/snapshot automatically.
+            if (stage/'settings-snapshot.json').exists() and not (stage/health.COMMIT).exists(): continue
             entries=list(stage.iterdir())
-            if any(p.is_symlink() or not p.is_file() or p.name not in {EXE,SUM,HELPER,'previous.tmp'} for p in entries): continue
+            if any(p.is_symlink() or not p.is_file() or p.name not in {EXE,SUM,HELPER,'previous.tmp',health.MANIFEST,health.HEALTH,health.COMMIT,'settings-snapshot.json',*(n+'.before' for n in health.CONFIG_NAMES)} for p in entries): continue
             for p in entries: p.unlink()
             stage.rmdir()
         except OSError: pass

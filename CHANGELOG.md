@@ -1,5 +1,62 @@
 # Changelog
 
+## [2.5.1] - 2026-12-05 (release candidate)
+
+- Docs: 濃縮 README、更新實際介面及編號圖解、依操作情境編排完整使用手冊、獨立 Windows 驗收清單。
+- Release: 同步 VERSION / maintenance.VERSION 與 RELEASE_NOTES.md；不變更 V2.5.0 功能或依賴。
+- Validation: Linux/Xvfb Python 3.13.5 逐模組獨立執行 175 tests: 172 passed, 3 Windows-specific skipped；首次整批遇 Tkinter 清理異常，Windows 實機驗收仍待完成。
+
+## [2.5.0] - 2026-12-05 (release candidate)
+
+- Added: process-local CPU/RAM sampling, bounded REST/WS metrics, Ctrl+P and numeric-only diagnostics export.
+- Improved: incremental GUI cells, sparkline/ticker redraw suppression, adaptive queue drain, in-flight REST coalescing and removed-item cache pruning.
+- Preserved: V2.4 protocol 1 updater, all market settings and price alerts; no new dependencies.
+- Validation: 175 tests, 172 passed, 3 Windows-specific skipped; Windows EXE / live API / long-run acceptance pending.
+
+## [2.4.0] - 2026-12-05 (release candidate)
+
+- Added: 更新交易 protocol 1、設定與 EXE 備份、90 秒健康確認、更新 Mutex、Windows Job Object。
+- Added: 初始化失敗自動回滾、最近更新結果、同版失敗避免自動重複提示。
+- Build: Windows 原生 Job 測試及打包後 EXE 健康確認 smoke test，通過後才產生發布附件。
+- Docs: 完整架設、更新架構、人工復原、驗收清單及 ROADMAP。
+- Validation: 160 tests, 157 passed, 3 Windows-specific skipped; Windows frozen smoke test and live API pending.
+
+## [2.3.0] - 2026-12-05 (release candidate)
+
+- Added: REST 逐筆發布、即時通知判斷，K 線單獨合併。
+- Added: 選用 Fugle 台股股票／ETF WebSocket、單連線、訂閱上限、逾時重連、REST 備援。
+- Added: 一般盤時間估算、DST、跨午夜夜盤、盤外節流及下次排程資訊。
+- Docs / Build: 新相依套件、Windows tzdata 收集、README、Release Note、ROADMAP。
+- Validation: 144 tests, 142 passed, 2 Windows-specific skipped. Live streaming / Windows / Actions pending.
+
+## [2.2.0] - 2026-12-05 (release candidate)
+
+- Added: Windows Credential Manager 安全保存／讀取／移除金鑰，無明文檔案 fallback。
+- Added: 股票跨分頁移動／複製、多選批次管理、20 次本次股票刪除復原。
+- Added: 欄位排序、拖曳最小欄寬、每模式命名配置、配置獨立匯入／匯出。
+- Docs: 完整架設流程、操作截圖、Release Note、ROADMAP。
+- Validation: 130 tests, 128 passed, 2 Windows-specific skipped. Windows / live APIs / Actions pending.
+
+## [2.1.0] - 2026-12-05 (release candidate)
+
+- Added: 本機 Fugle 60 秒滑動額度、可設定 1–2000 次／分鐘，所有網路嘗試及重試納入計數；Fugle / Yahoo 分別冷卻（429 或服務端 Retry-After）。
+- Improved: 整批報價優先、輪換查詢起點、依顯示需求查 Fugle K 線；保留搜尋預覽及跨分頁通知、原 60 秒快取。
+- Added: Ctrl+I 行情診斷、用量及來源冷卻、逐商品時間與錯誤；顯示 Fugle → Yahoo 原因，保留舊報價保護。
+- Docs: 完整架設流程、API 額度與限制、Release Note 及更新 ROADMAP。
+- Validation: 116 tests, 115 passed, 1 Windows-specific skipped (Linux/Xvfb); Windows / live APIs / Actions pending.
+
+## [2.0.0] - 2026-12-05 (release candidate)
+
+### Added / Improved
+- 直接模式選單與四種快速顯示配置（目前模式獨立保存）。
+- 行情 / 顯示 / 工具分類式設定中心，保留原有進階清單、通知、輪播及常駐工具。
+- Fugle Key 申請連結、直接行情測試、HTTP 狀態提示及本次套用；不保存秘密。
+- GitHub 版本管理未設定時預填 `tschiyu/MiniMarket`，不覆寫既有設定或自動啟用更新。
+- 保留原有透明度即時滑桿、資料來源及更新安裝機制；更新 README、截圖及 ROADMAP。
+
+### Validation
+- Linux/Xvfb：105 項通過、1 項 Windows 專用測試跳過（共 106 項）；Windows 實機驗收待完成。
+
 ## [1.1.2] - 2026-12-05 (release candidate)
 
 ### Added / Improved

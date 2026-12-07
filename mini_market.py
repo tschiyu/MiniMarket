@@ -3,13 +3,18 @@ import os, sys, json, time, math, threading, queue, re, uuid
 import windows_integration as win
 import maintenance as maint
 import updater
+import update_health as health
+import market_policy as policy
+import credential_store as credentials
+import realtime as rt
+import performance as perf
 import logging, webbrowser
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from urllib.request import Request, urlopen
 from urllib.parse import quote, urlencode
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 
@@ -18,6 +23,8 @@ BG, PANEL, FG, MUTED, RED, GREEN = '#191c21','#242830','#e1e4e9','#9299a3','#f37
 CONFIG = Path(os.getenv('LOCALAPPDATA', str(Path.home()))) / 'MiniMarket' / 'settings.json'
 DEFAULT = {'items': [ ['TW','^TWII','加權指數'], ['FUT','TXF1!','台指期近月'], ['TW','2330','台積電'], ['TW','0050','元大台灣50'], ['US','NVDA','NVIDIA'], ['US','^IXIC','NASDAQ'], ['US','^SOX','費半'], ['US','^GSPC','S&P 500'], ['US','^DJI','道瓊'] ], 'interval':30, 'top':True,'alpha':1.0,'mono':False,'mode':'mini','geometry':'350x300','index':0,'ticker_width':760,'ticker_speed':55,'ticker_geometry':'','window_geometries':{}, 'pages':[], 'active_page':''}
 
+MODE_LABELS={'mini':'迷你','full':'詳細','tiny':'單檔','ticker':'跑馬燈'}
+DISPLAY_PRESETS={'compact':('精簡',['price','pct']), 'trend':('走勢',['price','pct','spark','time']), 'complete':('完整',None), 'default':('預設',None)}
 MAX_PAGES=12
 MAX_ALERTS=30
 COLUMN_LABELS={'price':'價格','pct':'漲跌幅','change':'漲跌','range':'高 / 低','spark':'走勢','time':'時間','source':'來源','code':'代號'}
@@ -30,6 +37,11 @@ DEFAULT_DESKTOP={'minimize_to_tray':True,'close_to_tray':False,'startup_hidden':
 DEFAULT['desktop']=DEFAULT_DESKTOP
 DEFAULT['update_repo']=''
 DEFAULT['update_on_start']=False
+DEFAULT['fugle_limit']=60
+DEFAULT.update(stream_mode='rest',stream_limit=5,slow_closed=True,closed_interval=300)
+DEFAULT['column_widths']={'mini':{},'full':{}}
+DEFAULT['layouts']={m:{} for m in MODE_LABELS}
+MARKET_BUDGET=policy.MarketBudget()
 LOG=logging.getLogger('MiniMarket')
 CONFIG_NOTICE=''
 
@@ -71,9 +83,39 @@ def next_rotation_page(cfg):
 def allowed_columns(mode):
     return COLUMN_ORDER if mode in ('mini','full') else ['code','price','pct','change','time']
 
+def preset_columns(mode,preset):
+    if mode not in MODE_LABELS or preset not in DISPLAY_PRESETS: raise ValueError('不支援的顯示配置')
+    requested=DISPLAY_PRESETS[preset][1]
+    if preset=='default': requested=DEFAULT_COLUMNS[mode]
+    elif preset=='complete': requested=allowed_columns(mode)
+    return [k for k in allowed_columns(mode) if k in requested]
+
 def normalize_columns(raw):
     raw=raw if isinstance(raw,dict) else {}
-    return {m:[k for k in allowed_columns(m) if k in (raw[m] if isinstance(raw.get(m),list) else defaults)] for m,defaults in DEFAULT_COLUMNS.items()}
+    return {m:ordered_columns(m,raw.get(m),defaults) for m,defaults in DEFAULT_COLUMNS.items()}
+
+def ordered_columns(mode,raw,default=None):
+    if not isinstance(raw,list): raw=default if default is not None else DEFAULT_COLUMNS[mode]
+    return list(dict.fromkeys(k for k in raw if isinstance(k,str) and k in allowed_columns(mode)))
+
+def normalize_widths(raw):
+    raw=raw if isinstance(raw,dict) else {}
+    result={}
+    for mode in ('mini','full'):
+        values=raw.get(mode,{}); values=values if isinstance(values,dict) else {}
+        result[mode]={k:v for k,v in values.items() if k in ['name']+allowed_columns(mode) and type(v) is int and 30<=v<=350}
+    return result
+
+def normalize_layouts(raw):
+    result={m:{} for m in MODE_LABELS}
+    if not isinstance(raw,dict): return result
+    for mode,profiles in raw.items():
+        if mode not in result or not isinstance(profiles,dict): continue
+        for name,layout in profiles.items():
+            if len(result[mode])>=12: break
+            if not isinstance(name,str) or not name.strip() or len(name)>24 or not isinstance(layout,dict) or not isinstance(layout.get('columns'),list): continue
+            result[mode][name]=dict(columns=ordered_columns(mode,layout['columns']),widths=normalize_widths({mode:layout.get('widths')}).get(mode,{}))
+    return result
 
 def normalize_alerts(raw):
     out=[]; ids=set()
@@ -127,18 +169,20 @@ def normalize_config(saved):
         except (TypeError,ValueError): pass
         pages=[{'id':'page1','name':'分頁 1','items':cfg['items']}]
     cfg['pages']=pages; cfg['active_page']=saved.get('active_page') if saved.get('active_page') in [p['id'] for p in pages] else pages[0]['id']; cfg['items']=active_page(cfg)['items']
-    for field,lo,hi,cast in [('interval',15,600,int),('alpha',.5,1,float),('ticker_width',320,2400,int),('ticker_speed',15,180,int),('index',0,29,int),('font_size',8,14,int),('row_padding',0,8,int),('spark_width',48,120,int)]:
+    for field,lo,hi,cast in [('interval',15,600,int),('fugle_limit',1,2000,int),('stream_limit',1,300,int),('closed_interval',60,600,int),('alpha',.5,1,float),('ticker_width',320,2400,int),('ticker_speed',15,180,int),('index',0,29,int),('font_size',8,14,int),('row_padding',0,8,int),('spark_width',48,120,int)]:
         try: cfg[field]=max(lo,min(hi,cast(cfg[field])))
         except (TypeError,ValueError,OverflowError): cfg[field]=DEFAULT[field]
     if cfg['mode'] not in ('mini','tiny','full','ticker'): cfg['mode']='mini'
     if not isinstance(cfg['window_geometries'],dict): cfg['window_geometries']={}
     cfg['window_geometries']={k:v for k,v in cfg['window_geometries'].items() if k in ('mini','full','tiny') and valid_geometry(v)}
     cfg['geometry']=valid_geometry(cfg['geometry'],DEFAULT['geometry']); cfg['ticker_geometry']=valid_geometry(cfg['ticker_geometry'])
-    for field in ('top','mono','update_on_start'):
+    if cfg['stream_mode'] not in rt.MODES: cfg['stream_mode']='rest'
+    for field in ('top','mono','update_on_start','slow_closed'):
         if not isinstance(cfg[field],bool): cfg[field]=DEFAULT[field]
     try: cfg['update_repo']=maint.repo_name(cfg['update_repo']) if cfg['update_repo'] else ''
     except (ValueError,AttributeError,TypeError): cfg['update_repo']=''
     cfg['desktop']=normalize_desktop(cfg['desktop']); cfg['rotation']=normalize_rotation(cfg['rotation'],pages); cfg['columns']=normalize_columns(cfg['columns']); cfg['alerts']=normalize_alerts(cfg['alerts']); cfg['alert_sound']=cfg['alert_sound'] is True
+    cfg['column_widths']=normalize_widths(cfg['column_widths']); cfg['layouts']=normalize_layouts(cfg['layouts'])
     return cfg
 
 def validated_config(saved, strict_alerts=True):
@@ -303,9 +347,19 @@ def quote_time(ts, full=False, now=None):
 
 def data_request(url,headers=None):
     req=Request(url,headers={'User-Agent':'Mozilla/5.0 MiniMarket/'+maint.VERSION,'Accept':'application/json',**(headers or {})})
+    provider=policy.provider_for(url)
+    category='candles' if '/candles/' in url else 'quote'
     def read():
-        with urlopen(req,timeout=8) as r: return json.load(r)
-    return maint.retry_request(read)
+        try: MARKET_BUDGET.admit(provider,category)
+        except policy.RequestBlocked:
+            perf.METRICS.add('rest_blocked'); raise
+        started=time.monotonic()
+        try:
+            with urlopen(req,timeout=8) as r: value=json.load(r)
+        except Exception as exc:
+            perf.METRICS.request(provider,time.monotonic()-started,False); MARKET_BUDGET.finish(provider,exc); raise
+        perf.METRICS.request(provider,time.monotonic()-started,True); MARKET_BUDGET.finish(provider); return value
+    return perf.INFLIGHT.run(url,headers,lambda:maint.retry_request(read))
 
 def result(price,change,pct,ts,source,detail=''):
     price=number(price); change=number(change); pct=number(pct)
@@ -352,7 +406,9 @@ def yahoo(kind,symbol):
         try:
             u='https://query1.finance.yahoo.com/v8/finance/chart/'+quote(s,safe='')+'?range=1d&interval=5m'
             return yahoo_parse(data_request(u),kind)
-        except Exception as e: last=e
+        except Exception as e:
+            if isinstance(e,policy.RequestBlocked) or getattr(e,'code',None)==429: raise
+            last=e
     raise last
 
 def fugle_parse(d, session):
@@ -402,13 +458,14 @@ def attach_fugle_series(q, root, sym, key):
                     _candle_cache[cache_key]=(time.monotonic(),data)
         q['series']=fugle_series(data,q)
         if q['series']: q['series_status']='Fugle '+session+' 5 分 K'
-    except Exception:
+    except Exception as exc:
+        q['series_error']=policy.error_reason(exc)
         # A candle failure must not discard the successfully received quote.
         q['series_status']='分時查詢失敗'
     return q
 
 
-def fugle(kind,symbol,key,now=None):
+def fugle(kind,symbol,key,now=None,need_series=True):
     now=now or datetime.now(TZ); root='futopt' if kind=='FUT' else 'stock'
     base=f'https://api.fugle.tw/marketdata/v1.0/{root}/intraday/quote/'
     sym='IX0001' if symbol=='^TWII' else symbol.split('.')[0]
@@ -420,20 +477,73 @@ def fugle(kind,symbol,key,now=None):
             except Exception as e: errors.append(e)
         if not quotes: raise errors[-1]
         q=max(quotes,key=lambda x:x['ts'] or 0)
-        if len(quotes)<2: q['source']+='*'; q['detail']+=' / 另一時段查詢失敗'
-        return attach_fugle_series(q,root,sym,key)
+        if len(quotes)<2: q['source']+='*'; q['detail']+=' / 另一時段查詢失敗：'+policy.error_reason(errors[-1])
+        return attach_fugle_series(q,root,sym,key) if need_series else dict(q,series=[],series_status='依需求略過分時查詢')
     q=fugle_parse(data_request(base+quote(sym,safe=''),{'X-API-KEY':key}),'台股')
-    return attach_fugle_series(q,root,sym,key)
+    return attach_fugle_series(q,root,sym,key) if need_series else dict(q,series=[],series_status='依需求略過分時查詢')
 
-def fetch(item, key):
+def fetch(item, key, need_series=True):
     kind,symbol,_=item
     if kind=='FUT':
         if not key: raise ValueError('台指期需 Fugle API Key')
-        return fugle(kind,symbol,key)
+        return fugle(kind,symbol,key,need_series=need_series)
     if kind=='TW' and key:
-        try: return fugle(kind,symbol,key)
-        except Exception: pass
+        try: return fugle(kind,symbol,key,need_series=need_series)
+        except Exception as exc:
+            reason=policy.error_reason(exc)
+            try: q=yahoo(kind,symbol)
+            except Exception as other:
+                raise ValueError('Fugle：'+reason+'；Yahoo：'+policy.error_reason(other)) from None
+            q['fallback_reason']=reason
+            return q
     return yahoo(kind,symbol)
+
+
+def needs_chart(cfg, hidden, item):
+    return (not hidden and 'spark' in cfg['columns'][cfg['mode']]
+            and any(item_identity(i)==item_identity(item) for i in cfg['items']))
+
+
+def batch_quotes(items,key,chart_ids,on_quote=None,on_chart=None):
+    """Emit each completed quote immediately, then fetch optional candles."""
+    def one(i):
+        try: return tuple(i[:2]),fetch(i,key,need_series=False),None
+        except Exception as e:
+            reason=str(e) if isinstance(e,ValueError) else policy.error_reason(e)
+            return tuple(i[:2]),None,reason[:140]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures={pool.submit(one,i):n for n,i in enumerate(items)}; rows=[None]*len(items)
+        for f in as_completed(futures):
+            row=f.result(); rows[futures[f]]=row
+            if on_quote: on_quote(row)
+        def series(pair):
+            i,(k,q,e)=pair
+            if q and q['source'].startswith('Fugle') and item_identity(i) in chart_ids:
+                root='futopt' if i[0]=='FUT' else 'stock'
+                sym='IX0001' if i[1]=='^TWII' else i[1].split('.')[0]
+                # Never mutate the quote already sent to the GUI.
+                return k,attach_fugle_series(dict(q),root,sym,key),e
+            return k,q,e
+        charts={pool.submit(series,pair):n for n,pair in enumerate(zip(items,rows)) if pair[1][1] and pair[1][1]['source'].startswith('Fugle') and item_identity(pair[0]) in chart_ids}
+        for f in as_completed(charts):
+            row=f.result(); rows[charts[f]]=row
+            if on_chart: on_chart(row)
+        return rows
+
+def probe_fugle_key(key):
+    # Direct stock quote, without Yahoo fallback or candles; never include key in status.
+    if not key.strip(): return False,'請先輸入行情 API Key'
+    try:
+        data=data_request('https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/2330',{'X-API-KEY':key.strip()})
+        if not isinstance(data,dict) or str(data.get('symbol'))!='2330': return False,'回應未包含台積電行情，請確認行情權限。'
+        q=fugle_parse(data,'台股')
+        if q.get('price') is None: return False,'已收到回應，但沒有有效報價。'
+        return True,'台股行情測試成功（2330）；不代表期貨權限已開通。'
+    except Exception as e:
+        if isinstance(e,policy.RequestBlocked): return False,str(e)
+        code=getattr(e,'code',None)
+        notes={401:'金鑰無效或未授權',403:'存取遭拒，請確認權限',429:'查詢額度已滿，稍後再試',404:'找不到行情資源'}
+        return False,('HTTP '+str(code)+'：'+notes.get(code,'行情服務異常')) if isinstance(code,int) else '連線或行情解析失敗，請確認網路。'
 
 def fmt(n, signed=False, percent=False):
     if n is None: return '—'
@@ -460,8 +570,9 @@ def paint_sparkline(canvas,q,mono=False):
 
 
 class App:
-    def __init__(self,root,desktop=False,instance=None,startup=False):
-        self.root=root; self.cfg=load_config(); self.key=os.getenv('FUGLE_API_KEY','').strip(); self.quotes={}; self.errors={}; self.messages=queue.Queue(); self.busy=False; self.pending=False; self.generation=0; self.timer=None; self.closing=False
+    def __init__(self,root,desktop=False,instance=None,startup=False,probation=False):
+        self.root=root; self.cfg=load_config(); MARKET_BUDGET.configure(self.cfg['fugle_limit']); self.poll_offset=0; self.key,self.key_origin=credentials.initial_key(); self.undo_deletes=[]; self.quotes={}; self.errors={}; self.messages=queue.Queue(); self.busy=False; self.pending=False; self.generation=0; self.timer=None; self.closing=False
+        self.stream=rt.StockStream(); self.process_sampler=perf.ProcessSampler(); self.sample_due=0.; self.row_structure=None; self.value_rows=[]; self.ticker_signature=None; self.rest_attempts={}; self.batch_accepted=False; self.next_refresh_at=None
         self.ticker_job=None; self.ticker_offset=0.; self.ticker_period=0; self.ticker_paused=False; self.rendering=False; self.ticker_canvas=None
         self.row_drag=None; self.row_widgets=[]; self.row_canvas=None; self.row_hover=None; self.row_hover_job=None; self.row_scroll=0.; self.row_scroll_page=None
         self.rotation_job=None; self.rotation_due=0.; self.ticker_dragging=False
@@ -472,15 +583,19 @@ class App:
         try: root.iconphoto(True,tk.PhotoImage(file=str(Path(__file__).resolve().parent/'assets'/'minimarket.png')))
         except tk.TclError: pass
         root.geometry(self.cfg['geometry']); root.protocol('WM_DELETE_WINDOW',self.request_close)
-        root.bind('<Control-r>',lambda e:self.toggle_rotation()); root.bind('<Control-Shift-R>',lambda e:self.rotation_settings()); root.bind('<Control-l>',lambda e:self.alert_manager()); root.bind('<Control-d>',lambda e:self.display_settings()); root.bind('<Control-Tab>',lambda e:self.step_page(1)); root.bind('<Control-Shift-Tab>',lambda e:self.step_page(-1)); root.bind('<Control-f>',lambda e:self.search()); root.bind('<F5>',lambda e:self.refresh()); root.bind('<Control-m>',lambda e:self.cycle_mode()); root.bind('<Control-comma>',lambda e:self.settings()); root.bind('<Control-t>',lambda e:self.toggle_top()); root.bind('<Configure>',self.geometry_changed); root.bind('<Escape>',lambda e:self.set_mode('mini') if self.cfg['mode']=='ticker' else None)
-        self.render(resize=False); self.drain_job=self.root.after(100,self.drain); self.refresh(); self.reset_rotation()
+        root.bind('<Control-i>',lambda e:self.market_status()); root.bind('<Control-r>',lambda e:self.toggle_rotation()); root.bind('<Control-Shift-R>',lambda e:self.rotation_settings()); root.bind('<Control-l>',lambda e:self.alert_manager()); root.bind('<Control-d>',lambda e:self.display_settings()); root.bind('<Control-Tab>',lambda e:self.step_page(1)); root.bind('<Control-Shift-Tab>',lambda e:self.step_page(-1)); root.bind('<Control-f>',lambda e:self.search()); root.bind('<F5>',lambda e:self.refresh()); root.bind('<Control-m>',lambda e:self.cycle_mode()); root.bind('<Control-comma>',lambda e:self.settings()); root.bind('<Control-t>',lambda e:self.toggle_top()); root.bind('<Configure>',self.geometry_changed); root.bind('<Escape>',lambda e:self.set_mode('mini') if self.cfg['mode']=='ticker' else None)
+        self.render(resize=False); self.drain_job=None
+        root.bind('<Control-p>',lambda e:self.performance_status()); root.bind('<Control-b>',lambda e:self.maintenance_settings()); root.bind('<Control-z>',lambda e:self.undo_delete_ui() if e.widget.winfo_toplevel()==self.root else None); root.bind('<Control-g>',lambda e:self.watchlist_manager())
+        if not probation: self.start_runtime()
+    def start_runtime(self,check_update=True):
+        root=self.root
+        self.drain_job=root.after(100,self.drain); self.refresh(); self.reset_rotation()
         if self.desktop:
             root.bind('<Unmap>',self.desktop_unmap,add='+'); root.bind('<Control-h>',lambda e:self.hide_to_tray())
             self.tray=win.WindowsTray(self.tray_messages)
             self.desktop_job=root.after(100,self.desktop_poll)
         if CONFIG_NOTICE: root.after(200,lambda: messagebox.showwarning('設定復原',CONFIG_NOTICE,parent=root) if not self.closing else None)
-        root.bind('<Control-b>',lambda e:self.maintenance_settings())
-        if self.cfg['update_on_start'] and self.cfg['update_repo']:
+        if check_update and self.cfg['update_on_start'] and self.cfg['update_repo']:
             self.startup_update_job=root.after(2500,self.startup_update)
     def desktop_unmap(self,event):
         if event.widget==self.root and not self.rendering and not self.tray_hidden and self.cfg['desktop']['minimize_to_tray']:
@@ -585,7 +700,7 @@ class App:
                 messagebox.showwarning('設定儲存失敗','無法寫入本機設定，請檢查磁碟空間及資料夾權限。',parent=self.root)
     def close(self):
         if self.closing: return
-        self.closing=True; self.stop_rotation(); self.stop_ticker(); self.cancel_row_drag(); self.cancel_row_hover()
+        self.closing=True; self.stream.close(); self.stop_rotation(); self.stop_ticker(); self.cancel_row_drag(); self.cancel_row_hover()
         for job in (self.timer,getattr(self,'drain_job',None),self.desktop_job,self.update_job,self.startup_update_job):
             if job is not None: self.root.after_cancel(job)
         def close_searches(w):
@@ -642,7 +757,7 @@ class App:
         return frame
     def render(self,resize=True):
         if self.tray_hidden: return
-        r=self.root; mode=self.cfg['mode']; self.rendering=True; self.ticker_dragging=False; self.alpha_dragging=False; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
+        r=self.root; mode=self.cfg['mode']; self.row_structure=None; self.value_rows=[]; self.ticker_signature=None; self.rendering=True; self.ticker_dragging=False; self.alpha_dragging=False; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
         if bool(r.overrideredirect()) != (mode=='ticker'):
             r.withdraw(); r.overrideredirect(mode=='ticker'); r.deiconify()
         r.attributes('-topmost',self.cfg['top']); r.attributes('-alpha',self.cfg['alpha'])
@@ -657,19 +772,21 @@ class App:
         if resize: r.geometry(self.cfg['window_geometries'].get(mode,f'{size[0]}x{size[1]}'))
         elif self.cfg['window_geometries'].get(mode): r.geometry(self.cfg['window_geometries'][mode])
         bar=tk.Frame(r,bg=BG); bar.pack(fill='x',padx=5,pady=(3,2))
-        pagebtn=self.button(bar,self.page_caption()+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left')
-        for txt,fn in ([('縮至匣',self.hide_to_tray)] if self.desktop else [])+[('設定',self.settings),('＋',self.search),('模式',self.cycle_mode),('置頂✓' if self.cfg['top'] else '置頂',self.toggle_top),('↻',self.refresh)]: self.button(bar,txt,fn).pack(side='right',padx=1)
+        pagebtn=self.button(bar,(self.page_caption()[:4] if mode=='tiny' else ('↻ 分頁' if self.cfg['rotation']['enabled'] else '分頁'))+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left')
+        modebtn=self.button(bar,MODE_LABELS[mode]+' ▾',lambda:self.open_mode_menu(modebtn)); modebtn.pack(side='left',padx=2)
+        self.mode_button=modebtn
+        for txt,fn in [('設定',self.settings),('＋股票',self.search),('置頂✓' if self.cfg['top'] else '置頂',self.toggle_top),('↻',self.refresh)]: self.button(bar,txt,fn).pack(side='right',padx=1)
         if mode!='tiny': self.render_tabs(r)
         footer=tk.Frame(r,bg=BG); footer.pack(side='bottom',fill='x',padx=5,pady=(1,2))
         self.opacity_control(footer).pack(side='right')
-        self.status=self.label(footer,'',fg=MUTED,font=('Microsoft JhengHei UI',8),anchor='w'); self.status.pack(side='left',fill='x',expand=True)
+        self.status=self.label(footer,'',fg=MUTED,font=('Microsoft JhengHei UI',8),anchor='w'); self.status.pack(side='left',fill='x',expand=True); self.status.bind('<Button-1>',lambda e:self.market_status()); self.status.configure(cursor='hand2')
         self.body=tk.Frame(r,bg=BG); self.body.pack(fill='both',expand=True,padx=5)
         self.draw(); r.update_idletasks(); self.rendering=False; self.remember_geometry()
     def page_caption(self):
         name=active_page(self.cfg)['name']; return ('↻ ' if self.cfg['rotation']['enabled'] else '')+(name if len(name)<=7 else name[:6]+'…')
     def render_tabs(self,parent):
         bar=tk.Frame(parent,bg=BG); bar.pack(fill='x',padx=5,pady=(0,3))
-        self.button(bar,'＋',self.prompt_new_page).pack(side='right',padx=(3,0))
+        self.button(bar,'＋分頁',self.prompt_new_page).pack(side='right',padx=(3,0))
         c=tk.Canvas(bar,bg=BG,height=25,highlightthickness=0); c.pack(side='left',fill='x',expand=True)
         f=tk.Frame(c,bg=BG); c.create_window((0,0),window=f,anchor='nw'); selected=None
         for p in self.cfg['pages']:
@@ -685,6 +802,7 @@ class App:
         m.add_separator(); m.add_command(label='停止分頁輪播 (Ctrl+R)' if self.cfg['rotation']['enabled'] else '啟用分頁輪播 (Ctrl+R)',command=self.toggle_rotation); m.add_command(label='分頁輪播設定…',command=self.rotation_settings); m.add_separator(); m.add_command(label='新增分頁…',command=self.prompt_new_page); m.add_command(label='重新命名目前分頁…',command=self.prompt_rename_page)
         m.add_command(label='目前分頁向左移',command=lambda:self.move_page(-1)); m.add_command(label='目前分頁向右移',command=lambda:self.move_page(1))
         m.add_command(label='刪除目前分頁…',command=self.prompt_delete_page,state='normal' if len(self.cfg['pages'])>1 else 'disabled')
+        m.add_separator(); m.add_command(label='自選清單管理 (Ctrl+G)',command=self.watchlist_manager); m.add_command(label='復原刪除 (Ctrl+Z)',command=self.undo_delete_ui,state='normal' if self.undo_deletes else 'disabled')
     def page_menu(self,button):
         old=getattr(self,'page_popup',None)
         if old is not None and old.winfo_exists(): old.destroy()
@@ -721,15 +839,15 @@ class App:
         i=next(i for i,p in enumerate(pages) if p['id']==pid)
         if pid==self.cfg['active_page']:
             target=pages[i-1 if i else 1]['id']; self.switch_page(target)
-        pages.pop(i); self.cfg['rotation']=normalize_rotation(self.cfg['rotation'],pages); self.save(); self.render(False); self.reset_rotation()
+        pages.pop(i); self.undo_deletes=[x for x in self.undo_deletes if x[0]!=pid]; self.cfg['rotation']=normalize_rotation(self.cfg['rotation'],pages); self.save(); self.render(False); self.reset_rotation()
     def prompt_delete_page(self):
         p=active_page(self.cfg)
         if messagebox.askyesno('刪除分頁',f"刪除「{p['name']}」及其自選清單？其他分頁不受影響。",parent=self.root): self.delete_page(p['id'])
-    def switch_page(self,pid):
+    def switch_page(self,pid,automatic=False):
         if pid==self.cfg['active_page']: self.reset_rotation(); return
         p=next((p for p in self.cfg['pages'] if p['id']==pid),None)
         if p is None: return
-        sync_page(self.cfg); self.cfg['active_page']=pid; self.cfg['items']=p['items']; self.cfg['index']=0; self.ticker_offset=0; self.generation+=1; self.last='—'; self.save(); self.render(False); self.refresh(); self.reset_rotation()
+        sync_page(self.cfg); self.cfg['active_page']=pid; self.cfg['items']=p['items']; self.cfg['index']=0; self.ticker_offset=0; self.generation+=1; self.last='—'; self.save(); self.render(False); self.refresh(scheduled=True) if automatic else self.refresh(); self.reset_rotation()
     def step_page(self,step):
         pages=self.cfg['pages']; i=pages.index(active_page(self.cfg)); self.switch_page(pages[(i+step)%len(pages)]['id']); return 'break'
     def stop_rotation(self):
@@ -741,7 +859,7 @@ class App:
             self.rotation_job=self.root.after(250,self.rotation_tick)
     def rotation_blocked(self):
         # Do not destroy widgets or change selection during an interaction.
-        if self.row_drag is not None or self.ticker_dragging or self.alpha_dragging or self.rendering: return True
+        if self.row_drag is not None or getattr(self,'column_dragging',False) or self.ticker_dragging or self.alpha_dragging or self.rendering: return True
         if self.root.grab_current() is not None: return True
         def open_popup(w):
             for child in w.winfo_children():
@@ -761,7 +879,7 @@ class App:
         now=time.monotonic(); interval=self.cfg['rotation']['interval']; target=next_rotation_page(self.cfg)
         if target is None or self.rotation_blocked(): self.rotation_due=now+interval
         elif now>=self.rotation_due and not self.busy:
-            self.switch_page(target); return  # switch_page resets the timer
+            self.switch_page(target,automatic=True); return  # switch_page resets the timer
         self.rotation_job=self.root.after(250,self.rotation_tick)
     def toggle_rotation(self):
         self.cfg['rotation']['enabled']=not self.cfg['rotation']['enabled']
@@ -799,9 +917,44 @@ class App:
         return any(tuple(i[:2]) in self.errors for i in self.cfg['items'])
     def toggle_top(self):
         self.cfg['top']=not self.cfg['top']; self.render(False); self.save()
+    def populate_mode_menu(self,menu):
+        for mode,label in MODE_LABELS.items():
+            menu.add_command(label=('✓ ' if mode==self.cfg['mode'] else '    ')+label,command=lambda m=mode:self.set_mode(m))
+        menu.add_separator()
+        presets=tk.Menu(menu,tearoff=False)
+        for key,(label,_) in DISPLAY_PRESETS.items():
+            presets.add_command(label=label,command=lambda k=key:self.apply_preset(k))
+        menu.add_cascade(label='目前模式顯示配置',menu=presets)
+        menu.add_command(label='自訂顯示欄位…',command=self.display_settings)
+        mode=self.cfg['mode']; profiles=tk.Menu(menu,tearoff=False)
+        for name in self.cfg['layouts'][mode]: profiles.add_command(label=name,command=lambda n=name,m=mode:self.apply_layout(n,m))
+        menu.add_cascade(label='個人配置',menu=profiles,state='normal' if self.cfg['layouts'][mode] else 'disabled')
+        menu.add_command(label='欄位順序與個人配置…',command=self.layout_manager)
+
+    def open_mode_menu(self,button):
+        old=getattr(self,'mode_popup',None)
+        if old is not None and old.winfo_exists(): old.destroy()
+        m=tk.Menu(button,tearoff=False); self.mode_popup=m; self.populate_mode_menu(m)
+        try: m.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
+        finally: m.grab_release()
+
+    def apply_preset(self,preset):
+        mode=self.cfg['mode']; self.cfg['columns'][mode]=preset_columns(mode,preset)
+        self.save(); self.draw()
+
+    def set_refresh_interval(self,value):
+        interval=int(value)
+        if not 15<=interval<=600: raise ValueError('更新間隔須為 15–600 秒')
+        if interval==self.cfg['interval']: return
+        self.cfg['interval']=interval; self.save()
+        if self.timer is not None:
+            self.root.after_cancel(self.timer)
+            self.timer=None; self.schedule_refresh()
+
     def cycle_mode(self):
         modes=['mini','tiny','full','ticker']; self.set_mode(modes[(modes.index(self.cfg['mode'])+1)%len(modes)])
     def set_mode(self,mode):
+        if mode not in MODE_LABELS: raise ValueError('不支援的顯示模式')
         if mode==self.cfg['mode']: return
         self.remember_geometry(); self.cfg['mode']=mode; self.render(); self.save(); self.reset_rotation()
     def next_item(self):
@@ -832,8 +985,102 @@ class App:
         items=self.cfg['items']; index=next((i for i,x in enumerate(items) if item_identity(x)==item_identity(item)),None)
         if index is None: return False
         current=items[int(self.cfg['index'])%len(items)]
+        self.undo_deletes.append((self.cfg['active_page'],[(index,items[index][:])]))
+        self.undo_deletes=self.undo_deletes[-20:]
         items.pop(index); self.cfg['index']=items.index(current) if current in items else min(index,max(0,len(items)-1))
         self.generation+=1; self.ticker_offset=0; self.save(); self.draw(); self.refresh(); return True
+    def page_by_id(self,pid):
+        page=next((p for p in self.cfg['pages'] if p['id']==pid),None)
+        if page is None: raise ValueError('分頁已不存在')
+        return page
+
+    def watchlist_changed(self,old_item=None):
+        self.cfg['items']=active_page(self.cfg)['items']; items=self.cfg['items']
+        self.cfg['index']=items.index(old_item) if old_item in items else min(self.cfg['index'],max(0,len(items)-1))
+        self.generation+=1; self.ticker_offset=0; self.save(); self.draw(); self.refresh()
+
+    def transfer_items(self,source,target,items,move=False):
+        if source==target: raise ValueError('請選擇其他分頁')
+        sync_page(self.cfg); src=self.page_by_id(source); dst=self.page_by_id(target)
+        ids={item_identity(i) for i in items}; chosen=[i for i in src['items'] if item_identity(i) in ids]
+        if not chosen or len(chosen)!=len(ids): raise ValueError('商品已變更，請重新選取')
+        existing={item_identity(i) for i in dst['items']}
+        if any(item_identity(i) in existing for i in chosen): raise ValueError('目標分頁已有相同商品；本次未變更任何清單')
+        if len(dst['items'])+len(chosen)>30: raise ValueError('目標分頁最多 30 檔；本次未變更任何清單')
+        active=self.cfg['items']; old=active[self.cfg['index']%len(active)] if active else None
+        dst['items'].extend(i[:] for i in chosen)
+        if move: src['items'][:]=[i for i in src['items'] if item_identity(i) not in ids]
+        if target==self.cfg['active_page'] or (move and source==self.cfg['active_page']): self.watchlist_changed(old)
+        else: self.save()
+        return len(chosen)
+
+    def delete_items(self,pid,items):
+        sync_page(self.cfg); page=self.page_by_id(pid); ids={item_identity(i) for i in items}
+        removed=[(n,i[:]) for n,i in enumerate(page['items']) if item_identity(i) in ids]
+        if not removed: return False
+        active=self.cfg['items']; old=active[self.cfg['index']%len(active)] if active else None
+        page['items'][:]=[i for i in page['items'] if item_identity(i) not in ids]
+        self.undo_deletes.append((pid,removed)); self.undo_deletes=self.undo_deletes[-20:]
+        if pid==self.cfg['active_page']: self.watchlist_changed(old)
+        else: self.save()
+        return True
+
+    def undo_delete(self):
+        if not self.undo_deletes: raise ValueError('本次執行尚無可復原的刪除')
+        pid,removed=self.undo_deletes[-1]; sync_page(self.cfg); page=self.page_by_id(pid)
+        existing={item_identity(i) for i in page['items']}
+        if any(item_identity(i) in existing for _,i in removed): raise ValueError('分頁已有相同商品，無法復原；未修改清單')
+        if len(page['items'])+len(removed)>30: raise ValueError('分頁容量不足，無法復原')
+        active=self.cfg['items']; old=active[self.cfg['index']%len(active)] if active else None
+        for index,item in removed: page['items'].insert(min(index,len(page['items'])),item[:])
+        self.undo_deletes.pop()
+        if pid==self.cfg['active_page']: self.watchlist_changed(old)
+        else: self.save()
+        return pid,len(removed)
+
+    def undo_delete_ui(self,parent=None):
+        try: self.undo_delete()
+        except ValueError as e: messagebox.showinfo('復原刪除',str(e),parent=parent or self.root)
+        return 'break'
+
+    def watchlist_manager(self):
+        old=getattr(self,'watchlist_window',None)
+        if old is not None and old.winfo_exists(): old.lift(); return old
+        w=tk.Toplevel(self.root); self.watchlist_window=w; w.title('自選清單管理'); w.configure(bg=BG); w.transient(self.root); w.minsize(450,340)
+        pages={p['name']:p['id'] for p in self.cfg['pages']}; names=list(pages)
+        self.label(w,'選擇來源與目標分頁，可用 Ctrl / Shift 多選商品。',fg=MUTED).pack(padx=10,pady=8)
+        bar=tk.Frame(w,bg=BG); bar.pack(fill='x',padx=10)
+        src=ttk.Combobox(bar,values=names,state='readonly',width=15); src.set(active_page(self.cfg)['name']); src.pack(side='left')
+        self.label(bar,' → ').pack(side='left'); dst=ttk.Combobox(bar,values=names,state='readonly',width=15); dst.set(next((n for n in names if n!=src.get()),src.get())); dst.pack(side='left')
+        tree=ttk.Treeview(w,columns=('code','name'),show='headings',selectmode='extended',height=9); tree.heading('code',text='市場 / 代號'); tree.heading('name',text='商品名稱'); tree.column('code',width=140); tree.column('name',width=200); tree.pack(fill='both',expand=True,padx=10,pady=8)
+        status=self.label(w,'',fg=MUTED,anchor='w',wraplength=420); status.pack(fill='x',padx=10)
+        snapshot=[]
+        def redraw(event=None):
+            tree.delete(*tree.get_children()); snapshot.clear()
+            try: page=self.page_by_id(pages[src.get()])
+            except (KeyError,ValueError): status.configure(text='分頁已變更，請關閉後重新開啟管理視窗'); return
+            snapshot.extend(i[:] for i in page['items'])
+            for n,i in enumerate(snapshot): tree.insert('', 'end',iid=str(n),values=(i[0]+' / '+i[1],i[2]))
+        def action(kind):
+            try:
+                pid=pages[src.get()]; chosen=[snapshot[int(x)] for x in tree.selection()]
+                if kind!='undo' and self.page_by_id(pid)['items']!=snapshot:
+                    redraw(); raise ValueError('清單已變更，請重新選取')
+                if kind=='undo': _,n=self.undo_delete(); msg=f'已復原 {n} 檔'
+                elif not chosen: raise ValueError('請先選取商品')
+                elif kind=='delete': self.delete_items(pid,chosen); msg=f'已刪除 {len(chosen)} 檔，可復原'
+                else: n=self.transfer_items(pid,pages[dst.get()],chosen,kind=='move'); msg=f'已{"移動" if kind=="move" else "複製"} {n} 檔'
+                status.configure(text=msg); redraw()
+            except (ValueError,KeyError,IndexError) as e: status.configure(text=str(e) if isinstance(e,ValueError) else '分頁或清單已變更，請重新開啟')
+        src.bind('<<ComboboxSelected>>',redraw)
+        buttons=tk.Frame(w,bg=BG); buttons.pack(fill='x',padx=10,pady=8)
+        for title,kind in [('複製到目標','copy'),('移動到目標','move'),('刪除','delete'),('復原刪除','undo')]: self.button(buttons,title,lambda k=kind:action(k)).pack(side='left',padx=2)
+        redraw(); return w
+
+    def transfer_menu_action(self,item,source,target,move):
+        try: self.transfer_items(source,target,[item],move)
+        except ValueError as e: messagebox.showwarning('分頁管理',str(e),parent=self.root)
+
     def move_item(self,source,target):
         items=self.cfg['items']
         if not (0<=source<len(items) and 0<=target<len(items)) or source==target: return False
@@ -864,18 +1111,60 @@ class App:
         if drag is None: return 'break'
         self.row_drag_motion(event); self.row_drag=None
         if drag['page']==self.cfg['active_page'] and self.move_item(drag['source'],drag['target']): return 'break'
-        self.draw(); return 'break'
+        self.set_row_hover(None); self.draw(); return 'break'
     def row_wheel(self,event):
         if self.row_canvas is not None:
             delta=getattr(event,'delta',0); direction=-1 if delta>0 or getattr(event,'num',0)==4 else 1
             self.row_canvas.yview_scroll(direction,'units')
         return 'break'
+    def row_values(self,item,columns,combined,tiny,full):
+        k=tuple(item[:2]); q=self.quotes.get(k); err=self.errors.get(k)
+        pct=q.get('pct') if q else None; c=FG if self.cfg['mono'] or pct is None or pct==0 else (RED if pct>0 else GREEN)
+        name=item[2]
+        if err: name+=' *' if q else ' !'
+        elif q and q.get('source','').startswith('Yahoo'): name+=' ~'
+        if q and q.get('source','').endswith('*') and not err: name+=' *'
+        if any(a['status']=='armed' and item_identity(a['item'])==item_identity(item) for a in self.cfg['alerts']): name+=' ◇'
+        ts=quote_time(q.get('ts'),full=full) if q else '—'
+        qd=q or {}
+        fields={'code':item[1],'price':fmt(qd.get('price')),'pct':fmt(pct,True,True),'change':fmt(qd.get('change'),True),'range':fmt(qd.get('high'))+'\n'+fmt(qd.get('low')),'spark':None,'time':ts.replace(' ','\n') if not tiny and not full else ts,'source':qd.get('source','等待資料')+(' / Fugle 替代' if qd.get('fallback_reason') else '')+(' / '+err if err else '')}
+        if combined: fields['time']=ts+'\n'+fields['source']
+        values=[name]+[fields[k] for k in columns]
+        return values,c,q
+
+    def list_status(self):
+        ok=sum(tuple(x[:2]) in self.quotes and tuple(x[:2]) not in self.errors for x in self.cfg['items'])
+        self.status.configure(text=('更新中…' if self.busy else f'{ok}/{len(self.cfg["items"])}  查詢 {getattr(self,"last", "—")}') + ('  ! 有未取得/舊資料' if self.has_page_errors() else '') if self.cfg['items'] else '空分頁')
+
     def draw(self):
         if self.tray_hidden: return
         if self.cfg['mode']=='ticker':
             self.draw_ticker(); return
         # Polling can finish while the user is dragging. Keep handles alive until release.
-        if self.row_drag is not None: return
+        if self.row_drag is not None or getattr(self,'column_dragging',False): return
+        mode=self.cfg['mode']; tiny=mode=='tiny'; full=mode=='full'
+        items=self.cfg['items']; items=[items[int(self.cfg['index'])%len(items)]] if tiny and items else items
+        columns=self.cfg['columns'][mode][:]; combined=full and 'time' in columns and 'source' in columns and columns.index('source')==columns.index('time')+1 and 'source' not in self.cfg['column_widths'][mode]
+        if combined: columns.remove('source')
+        structure=(mode,self.cfg['active_page'],tuple(map(tuple,items)),tuple(columns),combined,self.cfg['font_size'],self.cfg['row_padding'],self.cfg['spark_width'],tuple(sorted(self.cfg['column_widths'].get(mode,{}).items())))
+        if structure==self.row_structure and len(self.value_rows)==len(items) and all(w.winfo_exists() for widgets,_ in self.value_rows for w in widgets):
+            changed=0
+            for item,(widgets,previous) in zip(items,self.value_rows):
+                values,c,q=self.row_values(item,columns,combined,tiny,full)
+                for col,(w,v) in enumerate(zip(widgets,values)):
+                    field=columns[col-1] if col else 'name'
+                    fg=c if field in ('price','pct','change') else MUTED if field in ('time','source') else FG
+                    if v is None:
+                        signature=(tuple((q or {}).get('series') or []),(q or {}).get('previous'),self.cfg['mono'])
+                        if signature!=previous[col]:
+                            paint_sparkline(w,q,self.cfg['mono']); perf.METRICS.add('spark_paints'); changed+=1; previous[col]=signature
+                    else:
+                        signature=(v,fg)
+                        if signature!=previous[col]: w.configure(text=v,fg=fg); changed+=1; previous[col]=signature
+            perf.METRICS.add('draw_updates' if changed else 'draw_skipped')
+            if changed: perf.METRICS.add('cell_updates',changed)
+            self.list_status(); return
+        self.row_structure=structure; self.value_rows=[]; perf.METRICS.add('draw_rebuilds')
         self.cancel_row_hover()
         if self.row_canvas is not None and self.row_canvas.winfo_exists() and self.row_scroll_page==self.cfg['active_page']:
             self.row_scroll=self.row_canvas.yview()[0]
@@ -892,31 +1181,32 @@ class App:
             scroll=ttk.Scrollbar(self.body,orient='vertical',command=canvas.yview); scroll.pack(side='right',fill='y'); canvas.pack(side='left',fill='both',expand=True); canvas.configure(yscrollcommand=scroll.set,xscrollcommand=hscroll.set)
             area=tk.Frame(canvas,bg=BG); win=canvas.create_window((0,0),window=area,anchor='nw')
             def fit(event=None):
-                width=max(1,canvas.winfo_width()); needed=area.winfo_reqwidth()
-                canvas.itemconfigure(win,width=max(width,needed)); canvas.configure(scrollregion=canvas.bbox('all'))
-                if needed>width and not hscroll.winfo_ismapped(): hscroll.pack(side='bottom',fill='x',before=canvas)
-                elif needed<=width and hscroll.winfo_ismapped(): hscroll.pack_forget(); canvas.xview_moveto(0)
+                width=max(1,canvas.winfo_width()); needed=area.winfo_reqwidth(); target=max(width,needed)
+                if int(float(canvas.itemcget(win,'width')))!=target: canvas.itemconfigure(win,width=target)
+                bbox=canvas.bbox('all')
+                if bbox and tuple(map(int,canvas.tk.splitlist(canvas.cget('scrollregion'))))!=bbox: canvas.configure(scrollregion=bbox)
+                packed=hscroll.winfo_manager()=='pack'
+                if needed>width and not packed: hscroll.pack(side='bottom',fill='x',before=canvas)
+                elif needed<=width and packed: hscroll.pack_forget(); canvas.xview_moveto(0)
             area.bind('<Configure>',fit); canvas.bind('<Configure>',fit)
-            columns=self.cfg['columns'][mode][:]; combined=full and 'time' in columns and 'source' in columns
+            columns=self.cfg['columns'][mode][:]; combined=full and 'time' in columns and 'source' in columns and columns.index('source')==columns.index('time')+1 and 'source' not in self.cfg['column_widths'][mode]
             if combined: columns.remove('source')
             headers=['','商品']+['時間 / 來源' if combined and k=='time' else COLUMN_LABELS[k] for k in columns]+['']
             for col,h in enumerate(headers):
                 area.grid_columnconfigure(col,weight=1 if col==1 else 0)
-                self.label(area,h,fg=MUTED,anchor='w' if col==1 else 'e',font=('Microsoft JhengHei UI',max(8,self.cfg['font_size']-1))).grid(row=0,column=col,sticky='ew',padx=1,pady=2)
+                header=self.label(area,h,fg=MUTED,anchor='w' if col==1 else 'e',font=('Microsoft JhengHei UI',max(8,self.cfg['font_size']-1)))
+                header.grid(row=0,column=col,sticky='ew',padx=1,pady=2)
+                if 1<=col<len(headers)-1:
+                    field='name' if col==1 else columns[col-2]
+                    area.grid_columnconfigure(col,minsize=self.cfg['column_widths'][mode].get(field,0))
+                    header.configure(cursor='sb_h_double_arrow'); self.bind_column_resize(header,area,col,mode,field)
             for w in (canvas,area):
                 for event in ('<MouseWheel>','<Button-4>','<Button-5>'): w.bind(event,self.row_wheel)
         else: area=self.body; area.grid_columnconfigure(0,weight=1); columns=self.cfg['columns'][mode]; combined=False
         for n,item in enumerate(items,1):
-            k=tuple(item[:2]); q=self.quotes.get(k); err=self.errors.get(k); rowbg=BG if n%2 else PANEL
-            pct=q.get('pct') if q else None; c=FG if self.cfg['mono'] or pct is None or pct==0 else (RED if pct>0 else GREEN)
-            name=item[2]
-            if err: name+=' *' if q else ' !'
-            if any(a['status']=='armed' and item_identity(a['item'])==item_identity(item) for a in self.cfg['alerts']): name+=' ◇'
-            ts=quote_time(q.get('ts'),full=full) if q else '—'
-            qd=q or {}
-            fields={'code':item[1],'price':fmt(qd.get('price')),'pct':fmt(pct,True,True),'change':fmt(qd.get('change'),True),'range':fmt(qd.get('high'))+'\n'+fmt(qd.get('low')),'spark':None,'time':ts.replace(' ','\n') if not tiny and not full else ts,'source':qd.get('source','等待資料')+(' / '+err if err else '')}
-            if combined: fields['time']=ts+'\n'+fields['source']
-            values=[name]+[fields[k] for k in columns]
+            rowbg=BG if n%2 else PANEL
+            values,c,q=self.row_values(item,columns,combined,tiny,full)
+            value_widgets=[]
             fs=self.cfg['font_size']; padding=self.cfg['row_padding']
             widgets=[]
             if not tiny:
@@ -925,12 +1215,18 @@ class App:
             for col,v in enumerate(values):
                 if v is None:
                     l=tk.Canvas(area,bg=rowbg,width=self.cfg['spark_width']+(22 if full else 0),height=max(29,fs*3),highlightthickness=0,bd=0)
-                    paint_sparkline(l,q,self.cfg['mono']); l.grid(row=n,column=col+1,sticky='nsew',padx=2,pady=max(2,padding))
-                    l.bind('<Button-1>',lambda e,i=item:self.details(i)); l.bind('<Button-3>',lambda e,i=item:self.stock_menu(e,i)); widgets.append(l); continue
+                    paint_sparkline(l,q,self.cfg['mono']); perf.METRICS.add('spark_paints'); l.grid(row=n,column=col+1,sticky='nsew',padx=2,pady=max(2,padding))
+                    l.bind('<Button-1>',lambda e,i=item:self.details(i)); l.bind('<Button-3>',lambda e,i=item:self.stock_menu(e,i)); widgets.append(l); value_widgets.append(l); continue
                 field=columns[col-1] if col else 'name'
                 l=self.label(area,v,bg=rowbg,fg=c if field in ('price','pct','change') else MUTED if field in ('time','source') else FG,anchor='w' if col==0 else 'e',font=('Microsoft JhengHei UI',max(8,fs-1) if field in ('time','source') else fs),padx=1,wraplength=150 if field=='name' and not tiny else 180 if field=='source' or (combined and field=='time') else 0)
                 l.grid(row=n,column=col+(0 if tiny else 1),sticky='nsew',pady=padding)
-                l.bind('<Button-1>',lambda e,i=item:self.details(i)); l.bind('<Button-3>',lambda e,i=item:self.stock_menu(e,i)); widgets.append(l)
+                l.bind('<Button-1>',lambda e,i=item:self.details(i)); l.bind('<Button-3>',lambda e,i=item:self.stock_menu(e,i)); widgets.append(l); value_widgets.append(l)
+            signatures=[]
+            for col,v in enumerate(values):
+                field=columns[col-1] if col else 'name'
+                fg=c if field in ('price','pct','change') else MUTED if field in ('time','source') else FG
+                signatures.append((tuple((q or {}).get('series') or []),(q or {}).get('previous'),self.cfg['mono']) if v is None else (v,fg))
+            self.value_rows.append((value_widgets,signatures))
             if not tiny:
                 delete=self.label(area,'',bg=rowbg,fg=FG,width=2,padx=0,font=('Microsoft JhengHei UI',12)); delete.grid(row=n,column=len(headers)-1,sticky='nsew'); widgets.append(delete)
                 delete.bind('<Button-1>',lambda e,i=item,pid=self.cfg['active_page'],idx=n-1:self.remove_item(i,pid) if self.row_hover==idx and self.row_drag is None else None)
@@ -941,8 +1237,7 @@ class App:
         if tiny: self.button(area,'›',self.next_item).grid(row=1,column=len(columns)+1,padx=2)
         else:
             canvas.update_idletasks(); fit(); canvas.yview_moveto(self.row_scroll); self.schedule_row_hover()
-        ok=sum(tuple(x[:2]) in self.quotes and tuple(x[:2]) not in self.errors for x in self.cfg['items'])
-        self.status.configure(text=('更新中…' if self.busy else f'{ok}/{len(self.cfg["items"])}  查詢 {getattr(self,"last", "—")}') + ('  ! 有未取得/舊資料' if self.has_page_errors() else ''))
+        self.list_status()
     def stop_ticker(self):
         if self.ticker_job is not None:
             self.root.after_cancel(self.ticker_job); self.ticker_job=None
@@ -961,7 +1256,7 @@ class App:
         pagebtn=self.button(bar,self.page_caption()+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left',fill='y')
         narrow=width<=420
         self.opacity_control(bar,compact=True,narrow=narrow).pack(side='right',padx=(1,3),fill='y')
-        self.status=self.label(bar,'',fg=MUTED,font=('Microsoft JhengHei UI',8),padx=5)
+        self.status=self.label(bar,'',fg=MUTED,font=('Microsoft JhengHei UI',8),padx=5,cursor='hand2'); self.status.bind('<Button-1>',lambda e:self.market_status())
         if not narrow: self.status.pack(side='right',fill='y')
         self.ticker_canvas=tk.Canvas(bar,bg=BG,highlightthickness=0,bd=0,takefocus=True); self.ticker_canvas.pack(side='left',fill='both',expand=True)
         self.ticker_canvas.bind('<Configure>',lambda e:self.draw_ticker())
@@ -982,11 +1277,12 @@ class App:
         m.add_command(label='繼續捲動' if self.ticker_paused else '暫停捲動',command=self.toggle_ticker_pause)
         m.add_command(label='停止分頁輪播' if self.cfg['rotation']['enabled'] else '啟用分頁輪播',command=self.toggle_rotation); m.add_command(label='分頁輪播設定…',command=self.rotation_settings)
         m.add_command(label='立即更新 (F5)',command=self.refresh)
+        m.add_command(label='行情狀態 (Ctrl+I)',command=self.market_status)
         m.add_command(label='取消置頂' if self.cfg['top'] else '視窗置頂',command=self.toggle_top)
         m.add_separator()
-        for label,mode in [('迷你模式','mini'),('單檔模式','tiny'),('詳細模式','full')]: m.add_command(label=label,command=lambda v=mode:self.set_mode(v))
+        self.populate_mode_menu(m)
         pages=tk.Menu(m,tearoff=False); self.populate_page_menu(pages); m.add_cascade(label='自選分頁',menu=pages)
-        m.add_separator(); m.add_command(label='新增股票 / 搜尋 (Ctrl+F)',command=self.search); m.add_command(label='到價通知',command=self.alert_manager); m.add_command(label='顯示欄位',command=self.display_settings); m.add_command(label='設定',command=self.settings); m.add_command(label='備份 / 維護 / 版本',command=self.maintenance_settings)
+        m.add_separator(); m.add_command(label='新增股票 / 搜尋 (Ctrl+F)',command=self.search); m.add_command(label='到價通知',command=self.alert_manager); m.add_command(label='設定中心',command=self.settings); m.add_command(label='備份 / 維護 / 版本',command=self.maintenance_settings)
         if self.desktop:
             m.add_command(label='Windows 常駐設定',command=self.desktop_settings); m.add_command(label='最小化至系統匣',command=self.hide_to_tray)
         m.add_command(label='結束',command=self.close)
@@ -1003,7 +1299,10 @@ class App:
         from tkinter import font as tkfont
         c=self.ticker_canvas
         if c is None or not c.winfo_exists(): return
-        c.delete('all'); f=tkfont.Font(root=self.root,family='Microsoft JhengHei UI',size=9)
+        signature=(c.winfo_width(),c.winfo_height(),tuple(map(tuple,self.cfg['items'])),tuple(self.cfg['columns']['ticker']),self.cfg['mono'],tuple((a['id'],a['status']) for a in self.cfg['alerts']),tuple((tuple(i[:2]),tuple((self.quotes.get(tuple(i[:2])) or {}).get(k) for k in ('price','pct','change','ts','source')),self.errors.get(tuple(i[:2])),quote_time((self.quotes.get(tuple(i[:2])) or {}).get('ts'))) for i in self.cfg['items']))
+        if signature==self.ticker_signature:
+            perf.METRICS.add('draw_skipped'); self.ticker_status(); return
+        self.ticker_signature=signature; perf.METRICS.add('ticker_rebuilds'); c.delete('all'); f=tkfont.Font(root=self.root,family='Microsoft JhengHei UI',size=9)
         if not self.cfg['items']:
             self.ticker_period=0; c.create_text(6,max(1,c.winfo_height())/2,text='空分頁 · 右鍵新增股票',fill=MUTED,font=f,anchor='w'); self.ticker_status(); return
         # Measure text rather than using fixed character widths (CJK/Latin).
@@ -1038,7 +1337,7 @@ class App:
             delta=self.cfg['ticker_speed']*dt; offset=self.ticker_offset+delta
             self.ticker_offset=offset%self.ticker_period
             self.ticker_canvas.move('strip',(-delta if offset<self.ticker_period else self.ticker_period-delta),0)
-        self.ticker_job=self.root.after(33,self.ticker_tick)
+        self.ticker_job=self.root.after(150 if self.ticker_paused or not self.ticker_period else 33,self.ticker_tick)
     def ticker_click(self,e):
         c=self.ticker_canvas
         if c is None: return
@@ -1051,48 +1350,128 @@ class App:
         if q:
             text+=f"最高 / 最低：{fmt(q.get('high'))} / {fmt(q.get('low'))}\n分時：{q.get('series_status','無分時資料')}（{len(q.get('series') or [])} 點）\n"
             if q.get('series'): text+='分時最後 K 線（台灣）：'+stamp(q['series'][-1][0])+'\n'
+        if q:
+            text+='資料距今：'+policy.quote_age(q.get('ts'),time.time())+'\n'
+            if q.get('fallback_reason'): text+='Fugle → Yahoo 原因：'+q['fallback_reason']+'\n'
+            if q.get('series_error'): text+='分時狀態：'+q['series_error']+'\n'
         if err: text+='查詢狀態：'+err+'\n（保留舊值，不代表即時）'
         messagebox.showinfo(item[2],text,parent=self.root)
-    def refresh(self):
+    def sync_stream(self):
+        if self.closing: return
+        enabled=self.cfg['stream_mode']!='rest' and bool(self.key)
+        if (self.cfg['slow_closed'] or self.cfg['stream_mode']=='auto') and not rt.session('TW')[1]: enabled=False
+        symbols=rt.stream_symbols(self.poll_items(),self.cfg['stream_limit']) if enabled else ()
+        self.stream.configure(self.key if symbols else '',symbols)
+
+    def schedule_refresh(self, delay=None):
+        if self.timer is not None: self.root.after_cancel(self.timer)
+        delay=delay if delay is not None else max(self.cfg['interval'],min(300,self.cfg['interval']*2**self.failed_batches))
+        self.next_refresh_at=time.monotonic()+delay
+        self.timer=self.root.after(int(delay*1000),lambda:self.refresh(scheduled=True))
+
+    def refresh(self,scheduled=False):
         if self.closing: return
         if self.timer: self.root.after_cancel(self.timer); self.timer=None
+        self.next_refresh_at=None
+        self.sync_stream()
         if self.busy: self.pending=True; return
         items=self.poll_items(); key=self.key; gen=self.generation
-        if not items: self.draw(); self.timer=self.root.after(self.cfg['interval']*1000,self.refresh); return
-        self.busy=True; self.draw()
+        retained={tuple(i[:2]) for p in self.cfg['pages'] for i in p['items']} | {tuple(i[:2]) for i in items} | {tuple(a['item'][:2]) for a in self.cfg['alerts']}
+        for cache in (self.quotes,self.errors,self.rest_attempts):
+            for k in list(cache):
+                if k not in retained: cache.pop(k,None)
+        now=time.monotonic()
+        if len(self.rest_attempts)>512: self.rest_attempts={k:t for k,t in self.rest_attempts.items() if now-t<600}
+        if scheduled:
+            items=[i for i in items if now-self.rest_attempts.get(tuple(i[:2]),-1e9)>=rt.rest_interval(i[0],self.cfg['interval'],self.cfg['slow_closed'],self.cfg['closed_interval'],i[0]=='TW' and self.stream.is_fresh(i[1].split('.')[0]))]
+        if not items: self.draw(); self.schedule_refresh(); return
+        chart_ids={item_identity(i) for i in items if needs_chart(self.cfg,self.tray_hidden or self.root.state()=='iconic',i)}
+        offset=self.poll_offset%len(items); items=items[offset:]+items[:offset]; self.poll_offset+=1
+        for i in items: self.rest_attempts[tuple(i[:2])]=now
+        self.busy=True; self.batch_accepted=False; self.draw()
         def worker():
-            def one(i):
-                try: return tuple(i[:2]),fetch(i,key),None
-                except Exception as e:
-                    msg=str(e) if isinstance(e,ValueError) else ('HTTP '+str(e.code) if hasattr(e,'code') else '連線或解析失敗')
-                    return tuple(i[:2]),None,msg[:70]
             try:
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    rows=list(pool.map(one,items))
+                batch_quotes(items,key,chart_ids,lambda r:self.messages.put((gen,'quote',[r])),lambda r:self.messages.put((gen,'chart',[r])))
             except Exception as e:
                 LOG.error('Quote batch failed: %s',type(e).__name__)
-                rows=[(tuple(i[:2]),None,'背景查詢失敗') for i in items]
-            self.messages.put((gen,rows))
+            finally: self.messages.put((gen,'done',[]))
         threading.Thread(target=worker,daemon=True).start()
+
+    def accept_quotes(self,rows,stream=False):
+        accepted=[]; valid_snapshot=False
+        for k,q,e in rows:
+            old=self.quotes.get(k)
+            if stream and q and old and old.get('source','').endswith('WebSocket') and old.get('ts')==q.get('ts') and old.get('price')==q.get('price'): continue
+            if q and old and old.get('ts') and (not q.get('ts') or q['ts']<old['ts']):
+                # A REST snapshot racing a newer stream quote is expected, not a stale-data alarm.
+                if not stream and not old.get('source','').endswith('WebSocket'):
+                    self.errors[k]='來源報價較舊'+('；Fugle → Yahoo：'+q['fallback_reason'] if q.get('fallback_reason') else '')
+                continue
+            if q:
+                q=dict(q)
+                if not stream and old and old.get('source','').endswith('WebSocket') and old.get('ts')==q.get('ts') and self.stream.is_fresh(k[1].split('.')[0]):
+                    valid_snapshot=True; continue
+                if old and old.get('session_date') and old.get('session_date')==q.get('session_date') and old.get('session')==q.get('session') and old.get('symbol')==q.get('symbol') and old.get('series') and not q.get('series'):
+                    q['series']=old['series']; q['series_status']=old.get('series_status','分時快取')
+                self.quotes[k]=q; self.errors.pop(k,None); accepted.append((k,q,e))
+            elif not (old and old.get('source','').endswith('WebSocket') and self.stream.is_fresh(k[1].split('.')[0])): self.errors[k]=e
+        self.evaluate_alerts(accepted); return bool(accepted) or valid_snapshot
+
+    def accept_chart(self,rows):
+        for k,q,e in rows:
+            current=self.quotes.get(k)
+            if q and current and q.get('session_date') and all(q.get(f)==current.get(f) for f in ('session_date','session','symbol')):
+                for f in ('series','series_status','series_error'):
+                    if f in q: current[f]=q[f]
+                    else: current.pop(f,None)
+
     def drain(self):
         if getattr(self,'drain_job',None) is not None: self.root.after_cancel(self.drain_job); self.drain_job=None
+        dirty=False; handled=0; perf.METRICS.add('pump_calls')
+        if time.monotonic()>=self.sample_due:
+            self.process_sampler.sample(); self.sample_due=time.monotonic()+5
+        stream_items={}
+        for i in self.poll_items():
+            if i[0]=='TW': stream_items.setdefault(i[1].split('.')[0],[]).append(i)
+        # Stream events are generation-tagged and validated against the current subscription set.
+        for _ in range(500):
+            try: token,event,value=self.stream.events.get_nowait()
+            except queue.Empty: break
+            handled+=1
+            if not self.stream.handle(token,event,value): continue
+            if value.get('symbol') not in self.stream.desired[1]: continue
+            try:
+                q=fugle_parse(value,'台股'); q['source']='Fugle 台股 WebSocket'
+                if not q.get('ts') or q['price']<=0 or not -5<=time.time()-q['ts']<=1800: continue
+            except (ValueError,TypeError,AttributeError): continue
+            # Receipt of an old snapshot must not suppress REST; only fresh actual trades qualify.
+            if time.time()-q['ts']<=30: self.stream.mark_quote(value['symbol'])
+            for i in stream_items.get(value['symbol'],[]):
+                dirty=self.accept_quotes([(tuple(i[:2]),q,None)],stream=True) or dirty
+        self.sync_stream()
         try:
-            while True:
-                gen,rows=self.messages.get_nowait(); self.busy=False
+            for _ in range(256):
+                msg=self.messages.get_nowait(); handled+=1
+                if len(msg)==2: gen,rows=msg; event='legacy'
+                else: gen,event,rows=msg
                 if gen==self.generation:
-                    accepted=[]
-                    for k,q,e in rows:
-                        old=self.quotes.get(k)
-                        if q and old and old.get('ts') and (not q.get('ts') or q['ts']<old['ts']):
-                            self.errors[k]='來源報價較舊'; continue
-                        if q: self.quotes[k]=q; self.errors.pop(k,None); accepted.append((k,q,e))
-                        else: self.errors[k]=e
-                    self.failed_batches=0 if accepted else min(self.failed_batches+1,5)
-                    self.evaluate_alerts(accepted); self.update_alert_list(); self.last=datetime.now(TZ).strftime('%H:%M:%S'); self.draw()
-                if self.pending or gen!=self.generation: self.pending=False; self.refresh()
-                else: self.timer=self.root.after(max(self.cfg['interval'],min(300,self.cfg['interval']*2**self.failed_batches))*1000,self.refresh)
+                    if event in ('quote','legacy'):
+                        self.batch_accepted=self.accept_quotes(rows) or (self.batch_accepted if event=='quote' else False); dirty=True
+                        self.last=datetime.now(TZ).strftime('%H:%M:%S')
+                    elif event=='chart': self.accept_chart(rows); dirty=True
+                if event in ('done','legacy'):
+                    self.busy=False
+                    if gen==self.generation:
+                        self.failed_batches=0 if self.batch_accepted else min(self.failed_batches+1,5)
+                        self.last=datetime.now(TZ).strftime('%H:%M:%S'); dirty=True
+                    if self.pending or gen!=self.generation: self.pending=False; self.refresh()
+                    else: self.schedule_refresh()
         except queue.Empty: pass
-        if not self.closing: self.drain_job=self.root.after(150,self.drain)
+        if dirty: self.update_alert_list(); self.draw()
+        perf.METRICS.add('pump_events',handled)
+        if not self.closing:
+            delay=perf.pump_delay(self.busy,bool(self.stream.desired[1]),not self.messages.empty() or not self.stream.events.empty(),self.tray_hidden)
+            self.drain_job=self.root.after(delay,self.drain)
     def add_item(self,item,q=None,page_id=None):
         sync_page(self.cfg); pid=page_id or self.cfg['active_page']; page=next((p for p in self.cfg['pages'] if p['id']==pid),None)
         if page is None: raise ValueError('目標分頁已不存在，請重新選擇')
@@ -1140,17 +1519,30 @@ class App:
         self.button(w,'關閉',w.destroy).pack(pady=8)
     def stock_menu(self,event,item):
         m=tk.Menu(self.root,tearoff=False); m.add_command(label='新增到價通知…',command=lambda:self.alert_manager(item)); m.add_command(label='詳細行情',command=lambda:self.details(item)); m.add_command(label='顯示欄位…',command=self.display_settings)
+        source=self.cfg['active_page']; m.add_separator()
+        for label,move in [('複製至分頁',False),('移動至分頁',True)]:
+            sub=tk.Menu(m,tearoff=False)
+            for page in self.cfg['pages']:
+                if page['id']!=source: sub.add_command(label=page['name'],command=lambda pid=page['id'],mv=move:self.transfer_menu_action(item,source,pid,mv))
+            m.add_cascade(label=label,menu=sub,state='normal' if len(self.cfg['pages'])>1 else 'disabled')
+        m.add_command(label='復原刪除',command=self.undo_delete_ui,state='normal' if self.undo_deletes else 'disabled'); m.add_command(label='自選清單管理…',command=self.watchlist_manager)
         try: m.tk_popup(event.x_root,event.y_root)
         finally: m.grab_release(); m.destroy()
     def update_alert_list(self):
         tree=getattr(self,'alert_tree',None)
         if tree is None or not tree.winfo_exists(): return
-        selection=tree.selection(); tree.delete(*tree.get_children())
+        rows=[]
         for a in self.cfg['alerts']:
             state={'armed':'監控中','paused':'暫停','fired':'已觸發'}[a['status']]
             if a['status']=='armed' and any(item_identity(k)==item_identity(a['item']) for k in self.errors): state='行情異常'
-            tree.insert('','end',iid=a['id'],values=(a['item'][2]+' '+a['item'][1],('≥ ' if a['direction']=='above' else '≤ ')+fmt(a['target']),state,fmt(a['fired_price']),stamp(a['fired_quote']) if a['fired_quote'] else '—'))
-        if selection and tree.exists(selection[0]): tree.selection_set(selection[0])
+            rows.append((a['id'],(a['item'][2]+' '+a['item'][1],('≥ ' if a['direction']=='above' else '≤ ')+fmt(a['target']),state,fmt(a['fired_price']),stamp(a['fired_quote']) if a['fired_quote'] else '—')))
+        ids=[i for i,_ in rows]
+        for iid in tree.get_children():
+            if iid not in ids: tree.delete(iid)
+        for index,(iid,values) in enumerate(rows):
+            if not tree.exists(iid): tree.insert('','end',iid=iid,values=values)
+            elif tuple(map(str,tree.item(iid,'values')))!=tuple(map(str,values)): tree.item(iid,values=values)
+            if tree.index(iid)!=index: tree.move(iid,'',index)
     def alert_manager(self,item=None):
         old=getattr(self,'alert_window',None)
         if old is not None and old.winfo_exists(): old.destroy()
@@ -1191,6 +1583,106 @@ class App:
         ttk.Checkbutton(bar,text='提示音',variable=sound,command=set_sound).pack(side='right')
         self.label(w,'App 必須開啟；只接受建立規則後且 30 分鐘內的報價。移除股票不會移除通知規則。',fg=MUTED,wraplength=580,justify='left').pack(padx=10,pady=9)
         self.update_alert_list(); return w
+    def bind_column_resize(self,header,area,col,mode,field):
+        start=[0,0]; changed=[False]
+        def press(e):
+            start[:]=[e.x_root,area.grid_bbox(col,0)[2]]; changed[0]=False; self.column_dragging=True
+        def motion(e):
+            width=max(30,min(350,start[1]+e.x_root-start[0])); changed[0]=True
+            self.cfg['column_widths'][mode][field]=width; area.grid_columnconfigure(col,minsize=width)
+        def release(e):
+            self.column_dragging=False
+            if changed[0]: self.save()
+            self.draw(); self.reset_rotation()
+        header.bind('<ButtonPress-1>',press); header.bind('<B1-Motion>',motion); header.bind('<ButtonRelease-1>',release)
+        header.bind('<Destroy>',lambda e:setattr(self,'column_dragging',False),add='+')
+
+    def save_layout(self,name,mode=None):
+        mode=mode or self.cfg['mode']; name=name.strip(); profiles=self.cfg['layouts'][mode]
+        if not name or len(name)>24 or (name not in profiles and len(profiles)>=12): raise ValueError('名稱 1–24 字，每模式最多 12 組配置')
+        profiles[name]={'columns':self.cfg['columns'][mode][:],'widths':dict(self.cfg['column_widths'].get(mode,{}))}; self.save()
+
+    def apply_layout(self,name,mode=None):
+        mode=mode or self.cfg['mode']; profile=self.cfg['layouts'][mode][name]
+        self.cfg['columns'][mode]=profile['columns'][:]
+        if mode in ('mini','full'): self.cfg['column_widths'][mode]=dict(profile['widths'])
+        self.save(); self.draw()
+
+    def export_layouts(self,path):
+        path=Path(path).resolve()
+        if path.parent==CONFIG.resolve().parent and (path.name.startswith('settings.json') or path.name.startswith('minimarket.log')): raise ValueError('請選擇其他檔案位置')
+        maint.atomic_json(path,{'format':'MiniMarket-layouts-v1','layouts':normalize_layouts(self.cfg['layouts'])})
+
+    def import_layouts(self,path):
+        data=maint.read_json(path)
+        if data.get('format')!='MiniMarket-layouts-v1' or not isinstance(data.get('layouts'),dict): raise ValueError('非個人配置檔')
+        incoming=normalize_layouts(data['layouts'])
+        for mode,profiles in data['layouts'].items():
+            if mode not in incoming or not isinstance(profiles,dict) or profiles.keys()!=incoming[mode].keys(): raise ValueError('配置格式或數量錯誤')
+            for name,layout in profiles.items():
+                if layout!=incoming[mode][name]: raise ValueError('配置內容不合法')
+        merged={m:dict(v) for m,v in self.cfg['layouts'].items()}; count=0
+        for mode,profiles in incoming.items():
+            for name,layout in profiles.items():
+                if name in merged[mode] and merged[mode][name]!=layout: raise ValueError('同名配置內容不同；未匯入任何配置')
+                if name not in merged[mode]: merged[mode][name]=layout; count+=1
+            if len(merged[mode])>12: raise ValueError('每模式最多 12 組配置；未匯入任何配置')
+        self.cfg['layouts']=merged; self.save(); return count
+
+    def layout_manager(self):
+        old=getattr(self,'layout_window',None)
+        if old is not None and old.winfo_exists(): old.lift(); return old
+        w=tk.Toplevel(self.root); self.layout_window=w; w.title('欄位順序與個人配置'); w.configure(bg=BG); w.transient(self.root); w.minsize(430,360)
+        mode=self.cfg['mode']; self.label(w,'目前模式：'+MODE_LABELS[mode]+'｜名稱固定顯示，其餘欄位可排序。').pack(padx=10,pady=8)
+        body=tk.Frame(w,bg=BG); body.pack(fill='both',expand=True,padx=10)
+        ls=tk.Listbox(body,height=8,exportselection=False); ls.pack(side='left',fill='both',expand=True)
+        order=self.cfg['columns'][mode][:]
+        def draw_order(index=None):
+            ls.delete(0,'end')
+            for k in order: ls.insert('end',COLUMN_LABELS[k])
+            if index is not None and order: ls.selection_set(min(index,len(order)-1))
+        def shift(step):
+            if not ls.curselection(): return
+            i=ls.curselection()[0]; j=i+step
+            if 0<=j<len(order): order[i],order[j]=order[j],order[i]; draw_order(j)
+        side=tk.Frame(body,bg=BG); side.pack(side='right',padx=8)
+        self.button(side,'↑ 上移',lambda:shift(-1)).pack(fill='x',pady=2); self.button(side,'↓ 下移',lambda:shift(1)).pack(fill='x',pady=2)
+        def apply_order(): self.cfg['columns'][mode]=order[:]; self.save(); self.draw()
+        self.button(side,'套用順序',apply_order).pack(fill='x',pady=2)
+        def reset_width():
+            if mode in ('mini','full'): self.cfg['column_widths'][mode]={}; self.save(); self.draw()
+        self.button(side,'重設欄寬',reset_width).pack(fill='x',pady=2)
+        self.label(w,'個人配置：保存目前模式的欄位、排列及欄寬。',fg=MUTED).pack(pady=(12,3))
+        f=tk.Frame(w,bg=BG); f.pack(fill='x',padx=10); name=ttk.Combobox(f,values=list(self.cfg['layouts'][mode]),width=20); name.pack(side='left',fill='x',expand=True)
+        status=self.label(w,'',fg=MUTED); status.pack(fill='x',padx=10,pady=4)
+        def profile_action(action):
+            n=name.get().strip(); profiles=self.cfg['layouts'][mode]
+            try:
+                if action=='save':
+                    if n in profiles and not messagebox.askyesno('覆寫配置',f'覆寫「{n}」？',parent=w): return
+                    if not n or len(n)>24 or (n not in profiles and len(profiles)>=12): raise ValueError('名稱 1–24 字，每模式最多 12 組配置')
+                    apply_order(); self.save_layout(n,mode)
+                elif n not in profiles: raise ValueError('請選擇已保存配置')
+                elif action=='load': self.apply_layout(n,mode); order[:]=self.cfg['columns'][mode]; draw_order()
+                else:
+                    if not messagebox.askyesno('刪除配置',f'刪除「{n}」？',parent=w): return
+                    del profiles[n]; self.save(); name.set('')
+                name.configure(values=list(profiles)); status.configure(text='已完成')
+            except ValueError as e: status.configure(text=str(e))
+        for title,action in [('保存','save'),('套用','load'),('刪除','delete')]: self.button(f,title,lambda a=action:profile_action(a)).pack(side='left',padx=2)
+        filebar=tk.Frame(w,bg=BG); filebar.pack(fill='x',padx=10,pady=4)
+        def file_action(importing):
+            path=(filedialog.askopenfilename(parent=w,filetypes=[('JSON','*.json')]) if importing else filedialog.asksaveasfilename(parent=w,initialfile='MiniMarket-layouts.json',defaultextension='.json',filetypes=[('JSON','*.json')]))
+            if not path: return
+            try:
+                if importing:
+                    n=self.import_layouts(path); name.configure(values=list(self.cfg['layouts'][mode])); status.configure(text=f'已合併 {n} 組配置')
+                else: self.export_layouts(path); status.configure(text='已匯出個人配置')
+            except (OSError,ValueError,TypeError) as e: status.configure(text=str(e) if isinstance(e,ValueError) else '配置檔讀寫失敗')
+        self.button(filebar,'匯入配置',lambda:file_action(True)).pack(side='left',padx=2); self.button(filebar,'匯出配置',lambda:file_action(False)).pack(side='left',padx=2)
+        self.label(w,'迷你／詳細模式：拖曳欄名可調整最小欄寬。',fg=MUTED).pack(pady=4)
+        draw_order(); return w
+
     def display_settings(self):
         old=getattr(self,'display_window',None)
         if old is not None and old.winfo_exists(): old.lift(); return old
@@ -1207,15 +1699,17 @@ class App:
         for k,label,lo,hi in [('font_size','清單字體大小 (8–14 pt)',8,14),('row_padding','列上下留白 (0–8 px)',0,8),('spark_width','迷你走勢寬度 (48–120 px)',48,120)]:
             f=tk.Frame(w,bg=BG); f.pack(fill='x',padx=10,pady=3); self.label(f,label).pack(side='left'); v=tk.StringVar(value=str(self.cfg[k])); sizes[k]=(v,lo,hi); ttk.Spinbox(f,from_=lo,to=hi,textvariable=v,width=7).pack(side='right')
         bar=tk.Frame(w,bg=BG); bar.pack(fill='x',padx=10,pady=9)
+        reset_requested=[False]
         def reset():
             for (m,k),v in variables.items(): v.set(k in DEFAULT_COLUMNS[m])
+            reset_requested[0]=True
             for k,(v,_,_) in sizes.items(): v.set(str(DEFAULT[k]))
         def apply():
             try:
                 vals={k:int(v.get()) for k,(v,_,_) in sizes.items()}
                 if any(not lo<=vals[k]<=hi for k,(_,lo,hi) in sizes.items()): raise ValueError('數值超出範圍')
             except ValueError as e: messagebox.showerror('欄位設定',str(e),parent=w); return
-            self.cfg.update(vals); self.cfg['columns']={m:[k for k in allowed_columns(m) if variables[m,k].get()] for m in modes}; self.save(); w.destroy(); self.render(False)
+            self.cfg.update(vals); self.cfg['columns']={m:[k for k in dict.fromkeys((DEFAULT_COLUMNS[m] if reset_requested[0] else self.cfg['columns'][m])+allowed_columns(m)) if variables[m,k].get()] for m in modes}; self.save(); w.destroy(); self.render(False)
         self.button(bar,'恢復預設',reset).pack(side='left'); self.button(bar,'套用並儲存',apply).pack(side='right'); return w
     def search(self):
         old=getattr(self,'search_window',None)
@@ -1246,11 +1740,11 @@ class App:
             try:
                 sync_page(self.cfg); maint.atomic_json(CONFIG.with_suffix('.json.preimport'),normalize_config(self.cfg)); save_config(cfg)
             except (OSError,ValueError) as e: messagebox.showerror('匯入失敗',str(e),parent=w); return
-            self.cfg=cfg; self.generation+=1; self.quotes={}; self.errors={}; self.ticker_paused=False; self.render(); self.reset_rotation(); self.refresh(); self.update_alert_list(); w.destroy()
+            self.cfg=cfg; self.rest_attempts.clear(); self.undo_deletes.clear(); MARKET_BUDGET.configure(cfg['fugle_limit']); self.generation+=1; self.quotes={}; self.errors={}; self.ticker_paused=False; self.render(); self.reset_rotation(); self.refresh(); self.update_alert_list(); w.destroy()
         bar=tk.Frame(w,bg=BG); bar.pack(pady=6)
         self.button(bar,'匯出設定',export).pack(side='left',padx=5); self.button(bar,'匯入設定',restore).pack(side='left',padx=5)
         self.label(w,'GitHub Repository（owner/repository）',anchor='w').pack(fill='x',padx=12,pady=(8,2))
-        repo=tk.StringVar(value=self.cfg['update_repo']); ttk.Entry(w,textvariable=repo).pack(fill='x',padx=12)
+        repo=tk.StringVar(value=self.cfg['update_repo'] or 'tschiyu/MiniMarket'); ttk.Entry(w,textvariable=repo).pack(fill='x',padx=12)
         auto=tk.BooleanVar(value=self.cfg['update_on_start'])
         def save_update_preferences():
             try: name=maint.repo_name(repo.get())
@@ -1264,6 +1758,13 @@ class App:
         actions=tk.Frame(w,bg=BG); actions.pack(pady=4)
         self.button(actions,'儲存更新設定',save_update_preferences).pack(side='left',padx=4)
         btn=self.button(actions,'檢查更新',check); btn.pack(side='left',padx=4)
+        try:
+            result=maint.read_json(CONFIG.parent/health.HISTORY)
+            states={'unchanged':'前置作業失敗，舊版未替換','prepared':'已備份，等待替換','testing':'等待新版健康確認','healthy':'新版啟動健康確認通過','rolled-back':'新版啟動失敗，已回滾','manual-recovery':'自動回滾未完成，需手動復原'}
+            text=states.get(result.get('status'),'未知狀態')
+            versions=' → '.join(str(result.get(k,''))[:24] for k in ('previous','version'))
+            self.label(w,'最近更新：'+versions+' / '+text,fg=MUTED,wraplength=400).pack(padx=12,pady=5)
+        except (OSError,ValueError): pass
         self.label(w,'本機版本 '+maint.VERSION+' | Ctrl+B 開啟維護',fg=MUTED).pack(pady=6)
         return w
     def startup_update(self):
@@ -1312,6 +1813,7 @@ class App:
             others=any(isinstance(w,tk.Toplevel) and w is not parent and w.winfo_ismapped() for w in self.root.winfo_children())
             if others or self.root.grab_current() is not None:
                 finish('請關閉其他編輯或通知視窗後重新檢查更新。'); return
+            if not self.tray_hidden and self.root.state()=='normal': self.remember_geometry()
             self.save()
             if self.save_error: failed('設定儲存失敗，取消更新。'); return
             try: updater.start_helper(stage,Path(sys.executable).resolve(),expected)
@@ -1322,6 +1824,8 @@ class App:
                 failed('查詢失敗：'+error); return
             tag=info['tag']
             if not info['newer']: finish('未發現較新正式版本：'+tag); return
+            if quiet and health.failed_release(CONFIG,repo,tag):
+                finish('此版本上次更新失敗，請手動檢查後再試。'); return
             if self.tray_hidden: self.show_from_tray()
             if not updater.executable_supported() or set(info['assets'])!={updater.EXE,updater.SUM}:
                 missing=sorted({updater.EXE,updater.SUM}-set(info['assets']))
@@ -1336,38 +1840,234 @@ class App:
             receive(downloaded)
         run(lambda:updater.release_info(repo,data_request), release_lookup=True); receive(checked)
 
+    def market_status(self):
+        old=getattr(self,'market_status_window',None)
+        if old is not None and old.winfo_exists(): old.lift(); return old
+        w=tk.Toplevel(self.root); self.market_status_window=w; w.title('行情狀態 / API 額度'); w.configure(bg=BG); w.transient(self.root); w.attributes('-topmost',self.cfg['top']); w.geometry('650x390'); w.minsize(430,300)
+        head=self.label(w,'',anchor='w',justify='left',wraplength=600); head.pack(fill='x',padx=12,pady=(10,4))
+        bar=ttk.Progressbar(w,mode='determinate',maximum=100); bar.pack(fill='x',padx=12,pady=3)
+        note=self.label(w,'',fg=MUTED,anchor='w',justify='left',wraplength=600); note.pack(fill='x',padx=12,pady=5)
+        frame=tk.Frame(w,bg=BG); frame.pack(fill='both',expand=True,padx=12,pady=4)
+        tree=ttk.Treeview(frame,columns=('item','source','age','state'),show='headings',height=7)
+        for k,t,width in [('item','商品',105),('source','來源',125),('age','資料距今',155),('state','狀態 / 原因',240)]: tree.heading(k,text=t); tree.column(k,width=width,minwidth=60,stretch=True)
+        sy=ttk.Scrollbar(frame,orient='vertical',command=tree.yview); sx=ttk.Scrollbar(frame,orient='horizontal',command=tree.xview); tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set); sy.pack(side='right',fill='y'); sx.pack(side='bottom',fill='x'); tree.pack(fill='both',expand=True)
+        self.label(w,'本機計數含重試、預覽與測試；非富果帳戶剩餘額度。資料時間不等於即時性；交易時段僅一般時段估算，不含假日。',fg=MUTED,wraplength=600,justify='left').pack(fill='x',padx=12,pady=4)
+        stream_note=self.label(w,'',fg=MUTED,anchor='w',justify='left',wraplength=600); stream_note.pack(fill='x',padx=12)
+        actions=tk.Frame(w,bg=BG); actions.pack(fill='x',padx=12); self.button(actions,'更新策略…',lambda:(w.destroy(),self.realtime_settings())).pack(side='left'); self.button(actions,'效能診斷…',self.performance_status).pack(side='left',padx=5)
+        job=[None]
+        def update():
+            due=self.next_refresh_at
+            stream_note.configure(text=f"策略：{self.cfg['stream_mode']} ｜ WS：{self.stream.status} ({len(self.stream.desired[1])}/{self.cfg['stream_limit']} 目標) ｜ 下次排程：{max(0,math.ceil(due-time.monotonic())) if due is not None else '—'} 秒")
+            d=MARKET_BUDGET.snapshot(); head.configure(text=f"Fugle 最近 60 秒：{d['used']} / {d['limit']} 次（報價／測試 {d['quotes']}、K 線 {d['candles']}）")
+            bar.configure(value=min(100,d['used']/d['limit']*100))
+            note.configure(text='金鑰：'+('已設定' if self.key else '未設定')+'  ｜ '+('查詢中…' if self.busy else '最後查詢 '+getattr(self,'last','—'))+'\n'+' ｜ '.join(f"{p}："+(f"冷卻 {d['cooldown'][p]} 秒" if d['cooldown'][p] else d['last'].get(p,'尚未查詢'))+f"（累計擋下 {d['blocked'][p]}）" for p in ('Fugle','Yahoo')))
+            rows={}
+            for i in self.poll_items():
+                k=tuple(i[:2]); q=self.quotes.get(k) or {}; err=self.errors.get(k,''); iid='|'.join(k)
+                state=rt.session(i[0])[0]+'｜'+(err or ('替代：'+q['fallback_reason'] if q.get('fallback_reason') else ('部分行情 / '+q.get('detail','') if q.get('source','').endswith('*') else ('已取得報價' if q else '等待資料'))))
+                if q.get('source','').endswith('WebSocket') and not self.stream.is_fresh(i[1].split('.')[0]): state+='；串流未有新成交，REST 備援'
+                if q.get('series_error'): state+='；K 線 '+q['series_error']
+                rows[iid]=(i[2],q.get('source','—'),policy.quote_age(q.get('ts'),time.time()),state)
+            for iid in tree.get_children():
+                if iid not in rows: tree.delete(iid)
+            for iid,v in rows.items():
+                if tree.exists(iid): tree.item(iid,values=v)
+                else: tree.insert('','end',iid=iid,values=v)
+            job[0]=w.after(1000,update)
+        def cleanup(e):
+            if e.widget==w and job[0] is not None: w.after_cancel(job[0]); job[0]=None
+        w.bind('<Destroy>',cleanup,add='+'); self.button(w,'關閉',w.destroy).pack(anchor='e',padx=12,pady=5); update(); return w
+
+    def performance_status(self):
+        old=getattr(self,'performance_window',None)
+        if old is not None and old.winfo_exists(): old.lift(); return old
+        w=tk.Toplevel(self.root); self.performance_window=w; w.title('效能診斷 / Performance'); w.configure(bg=BG); w.geometry('530x435'); w.minsize(430,380); w.attributes('-topmost',self.cfg['top'])
+        sampler=self.process_sampler; job=[None]
+        title=self.label(w,'CPU —   RAM —',font=('Microsoft JhengHei UI',15),anchor='w'); title.pack(fill='x',padx=12,pady=(12,4))
+        self.label(w,'目前 GUI 程序：CPU 以單一邏輯核心 100% 計；RAM 為 Working Set / RSS。',fg=MUTED,wraplength=480,justify='left',anchor='w').pack(fill='x',padx=12)
+        graph=tk.Canvas(w,bg=PANEL,height=64,highlightthickness=0); graph.pack(fill='x',padx=12,pady=5)
+        info=self.label(w,'',anchor='nw',justify='left',font=('Microsoft JhengHei UI',10)); info.pack(fill='both',expand=True,padx=12,pady=4)
+        self.label(w,'CPU/RAM 每 5 秒取樣（最近 120 點）；請求延遲各來源最近 256 筆（含失敗）。報告不含金鑰、股票代號、價格、路徑、設定或 Log。',fg=MUTED,wraplength=480,justify='left',anchor='w').pack(fill='x',padx=12)
+        def report():
+            d=MARKET_BUDGET.snapshot()
+            return perf.diagnostic_report(maint.VERSION,perf.METRICS,sampler.point,monitor_count=len(self.poll_items()),queue_depth=self.messages.qsize(),stream_depth=self.stream.events.qsize(),subscription_count=len(self.stream.desired[1]),budget_used=d['used'],budget_limit=d['limit'],hidden=self.tray_hidden)
+        def export():
+            path=filedialog.asksaveasfilename(parent=w,defaultextension='.json',initialfile='MiniMarket-diagnostics.json',filetypes=[('JSON','*.json')])
+            if not path: return
+            try: maint.atomic_json(Path(path),report())
+            except (OSError,ValueError): messagebox.showerror('診斷報告','無法寫入報告。',parent=w)
+        def update():
+            point=sampler.point; d=report(); n=d['performance']['counts']; l=d['performance']['latency']; elapsed=d['performance']['uptime_s']
+            cpu=point.get('cpu_pct'); mem=point.get('rss_mib'); title.configure(text=f"CPU {'—' if cpu is None else str(cpu)+'%'}     RAM {'—' if mem is None else str(mem)+' MiB'}")
+            graph.delete('all'); width=max(1,graph.winfo_width()); hist=list(sampler.history); scale=max(100,max((p['cpu_pct'] or 0 for p in hist),default=0)); coords=[]
+            for i,p in enumerate(hist):
+                if p['cpu_pct'] is not None: coords.extend((i*width/max(1,len(hist)-1),60-min(1,p['cpu_pct']/scale)*56))
+            if len(coords)>=4: graph.create_line(*coords,fill=GREEN,width=1.5)
+            lines=[f"執行時間：{elapsed//3600}h {(elapsed//60)%60}m  |  監控 {d['monitor_count']} 檔",f"本次取樣峰值：CPU {point.get('peak_cpu_pct') if point.get('peak_cpu_pct') is not None else '—'}% / RAM {point.get('peak_rss_mib') if point.get('peak_rss_mib') is not None else '—'} MiB",f"REST：{n['rest_attempts']} 次  成功 {n['rest_success']}  失敗 {n['rest_failure']}  共用 {n['rest_shared']}  擋下 {n['rest_blocked']}"]
+            for provider in ('Fugle','Yahoo'):
+                v=l[provider]; lines.append(f"{provider}：平均 {v['mean_ms'] if v['mean_ms'] is not None else '—'} ms / P95 {v['p95_ms'] if v['p95_ms'] is not None else '—'} ms（{v['samples']} 筆）")
+            lines.extend([f"WS：連線 {n['ws_connections']}  重連 {n['ws_reconnects']}  收到 {n['ws_quotes']}  失敗 {n['ws_failures']}",f"GUI：重建 {n['draw_rebuilds']}  局部更新 {n['draw_updates']}  略過 {n['draw_skipped']}",f"佇列：REST {d['queue_depth']} / WS {d['stream_depth']}  |  API {d['budget_used']}/{d['budget_limit']}"])
+            info.configure(text='\n'.join(lines)); job[0]=w.after(2000,update)
+        def cleanup(e):
+            if e.widget==w and job[0] is not None: w.after_cancel(job[0]); job[0]=None
+        w.bind('<Destroy>',cleanup,add='+'); foot=tk.Frame(w,bg=BG); foot.pack(fill='x',padx=12,pady=8); self.button(foot,'匯出診斷報告',export).pack(side='left'); self.button(foot,'關閉',w.destroy).pack(side='right'); update(); return w
+
+    def realtime_settings(self):
+        w=tk.Toplevel(self.root); w.title('行情更新策略'); w.configure(bg=BG); w.transient(self.root); w.attributes('-topmost',self.cfg['top'])
+        mode=tk.StringVar(value=self.cfg['stream_mode']); limit=tk.StringVar(value=str(self.cfg['stream_limit'])); slow=tk.BooleanVar(value=self.cfg['slow_closed']); closed=tk.StringVar(value=str(self.cfg['closed_interval']))
+        self.label(w,'行情更新策略',font=('Microsoft JhengHei UI',13,'bold')).pack(anchor='w',padx=12,pady=8)
+        for value,text in [('rest','REST 輪詢（預設，相容舊版）'),('auto','Auto：台股串流 + REST 備援'),('websocket','WebSocket 優先：未訂閱商品仍使用 REST')]:
+            ttk.Radiobutton(w,text=text,variable=mode,value=value).pack(anchor='w',padx=12,pady=3)
+        self.label(w,'台股串流訂閱上限（免費方案 5；一條連線）',wraplength=380).pack(anchor='w',padx=12,pady=(8,2))
+        ttk.Combobox(w,textvariable=limit,values=[5,30,100,300],width=10).pack(anchor='w',padx=12)
+        ttk.Checkbutton(w,text='一般盤外降低查詢頻率（可關閉）',variable=slow).pack(anchor='w',padx=12,pady=8)
+        self.label(w,'一般盤外間隔（秒；60–600）').pack(anchor='w',padx=12)
+        ttk.Combobox(w,textvariable=closed,values=[60,120,300,600],width=10).pack(anchor='w',padx=12)
+        self.label(w,'台股股票／ETF 可串流；指數、美股、期貨維持 REST。\n交易時段僅估算，未納入國定假日、特殊休市及盤前盤後。F5 可強制更新。',fg=MUTED,wraplength=390,justify='left').pack(fill='x',padx=12,pady=8)
+        def apply():
+            try:
+                n,c=int(limit.get()),int(closed.get())
+                if not 1<=n<=300 or not 60<=c<=600: raise ValueError()
+            except ValueError: messagebox.showerror('更新策略','請確認訂閱數 1–300，間隔 60–600 秒。',parent=w); return
+            self.cfg.update(stream_mode=mode.get(),stream_limit=n,slow_closed=slow.get(),closed_interval=c); self.save(); self.sync_stream(); self.refresh(); w.destroy()
+        self.button(w,'套用',apply).pack(pady=8)
+        return w
+
     def settings(self):
         old=getattr(self,'settings_window',None)
         if old is not None and old.winfo_exists(): old.lift(); return old
+        w=tk.Toplevel(self.root); self.settings_window=w; w.title('Mini Market 設定中心'); w.configure(bg=BG); w.transient(self.root); w.attributes('-topmost',self.cfg['top']); w.minsize(430,320)
+        head=tk.Frame(w,bg=BG); head.pack(fill='x',padx=12,pady=(12,6))
+        self.label(head,'設定中心',font=('Microsoft JhengHei UI',14,'bold')).pack(side='left'); self.label(head,'V'+maint.VERSION,fg=MUTED).pack(side='right')
+        self.label(w,'常用選項即時生效；金鑰與數值輸入需確認。',fg=MUTED,anchor='w').pack(fill='x',padx=12,pady=(0,8))
+        nb=ttk.Notebook(w); nb.pack(fill='both',expand=True,padx=10,pady=(0,8))
+        pages={}
+        for key,title in [('market','行情'),('display','顯示'),('tools','工具')]:
+            f=tk.Frame(nb,bg=BG); nb.add(f,text=title); pages[key]=f
+        def row(parent,title):
+            f=tk.Frame(parent,bg=BG); f.pack(fill='x',padx=12,pady=5); self.label(f,title,anchor='w').pack(side='left'); return f
+        def go(fn):
+            # Do not leave a second editing window open behind a sub-dialog.
+            w.destroy(); return fn()
+        market=pages['market']; display=pages['display']; tools=pages['tools']
+        f=row(market,'行情更新間隔（秒）'); interval=tk.StringVar(value=str(self.cfg['interval']))
+        values=sorted(set([15,30,60,120,300,600,self.cfg['interval']]))
+        def apply_interval(event=None):
+            try: self.set_refresh_interval(interval.get())
+            except (ValueError,TypeError): messagebox.showerror('行情設定','更新間隔須為 15–600 秒的整數。',parent=w); interval.set(str(self.cfg['interval']))
+        self.button(f,'套用',apply_interval).pack(side='right',padx=(4,0))
+        refresh_box=ttk.Combobox(f,textvariable=interval,values=values,width=9); refresh_box.pack(side='right'); refresh_box.bind('<<ComboboxSelected>>',apply_interval); refresh_box.bind('<Return>',apply_interval)
+        f=row(market,'Fugle 本機額度（次/分鐘）'); limit=tk.StringVar(value=str(self.cfg['fugle_limit']))
+        def apply_limit(event=None):
+            try:
+                value=int(limit.get()); MARKET_BUDGET.configure(value)
+            except ValueError as e: messagebox.showerror('行情設定',str(e),parent=w); limit.set(str(self.cfg['fugle_limit'])); return
+            self.cfg['fugle_limit']=value; self.save()
+        self.button(f,'套用額度',apply_limit).pack(side='right',padx=(4,0)); limit_box=ttk.Combobox(f,textvariable=limit,values=[60,600,1400,2000],width=9); limit_box.pack(side='right'); limit_box.bind('<<ComboboxSelected>>',apply_limit); limit_box.bind('<Return>',apply_limit)
+        actions_row=tk.Frame(market,bg=BG); actions_row.pack(fill='x',padx=12,pady=(0,8))
+        self.button(actions_row,'立即更新行情 (F5)',self.refresh).pack(side='left')
+        self.button(actions_row,'行情狀態 (Ctrl+I)',lambda:go(self.market_status)).pack(side='left',padx=6)
+        self.button(market,'更新策略（REST / WebSocket）…',lambda:go(self.realtime_settings)).pack(anchor='w',padx=12,pady=(0,4))
+        ttk.Separator(market).pack(fill='x',padx=12,pady=5)
+        self.label(market,'Fugle 行情 API Key',anchor='w').pack(fill='x',padx=12,pady=(6,3))
+        key=tk.StringVar(value=self.key); ttk.Entry(market,textvariable=key,show='*').pack(fill='x',padx=12,pady=4)
+        status=self.label(market,{'vault':'已從 Windows 認證管理員讀取金鑰。','error':'認證管理員讀取失敗；使用環境變數（如有）。','environment':'使用 Windows 環境變數。','none':'可選擇將金鑰儲存至 Windows 認證管理員。','session':'本次執行金鑰。'}.get(self.key_origin,'本次執行金鑰。'),fg=MUTED,anchor='w',wraplength=365,justify='left'); status.pack(fill='x',padx=12,pady=5)
+        actions=tk.Frame(market,bg=BG); actions.pack(fill='x',padx=12,pady=4)
+        def apply_key():
+            new=key.get().strip(); self.key_origin='session'
+            if new!=self.key:
+                self.key=new; self.generation+=1; self.rest_attempts.clear(); self.quotes={}; self.errors={}; self.failed_batches=0; self.refresh()
+            status.configure(text='已套用本次金鑰。' if new else '已清除本次金鑰；台股使用 Yahoo，期貨需金鑰。',fg=MUTED)
+        self.button(actions,'套用金鑰',apply_key).pack(side='left',padx=(0,5))
+        jobs=queue.Queue(); pending=[None]; tested_key=[None]
+        def receive():
+            pending[0]=None
+            try: ok,msg=jobs.get_nowait()
+            except queue.Empty: pending[0]=w.after(120,receive); return
+            test.configure(state='normal'); status.configure(text=msg if key.get().strip()==tested_key[0] else '金鑰已變更，請重新測試。',fg=GREEN if ok and key.get().strip()==tested_key[0] else FG)
+        def check_key():
+            value=key.get().strip()
+            if not value: status.configure(text='請先輸入行情 API Key',fg=FG); return
+            tested_key[0]=value; test.configure(state='disabled'); status.configure(text='測試 Fugle 台股連線中…',fg=MUTED)
+            threading.Thread(target=lambda:jobs.put(probe_fugle_key(value)),daemon=True).start(); pending[0]=w.after(120,receive)
+        test=self.button(actions,'測試連線',check_key); test.pack(side='left',padx=(0,5))
+        self.button(actions,'申請金鑰 ↗',lambda:webbrowser.open('https://developer.fugle.tw/docs/key/')).pack(side='left')
+        vault=tk.Frame(market,bg=BG); vault.pack(fill='x',padx=12,pady=4)
+        def remember_key():
+            new=key.get().strip()
+            if not new: status.configure(text='請先輸入行情 API Key'); return
+            try: credentials.write(new)
+            except (OSError,ValueError): status.configure(text='金鑰保存失敗，未寫入一般設定檔。',fg=FG); return
+            apply_key(); self.key_origin='vault'; status.configure(text='已安全保存，重新啟動後自動讀取。',fg=GREEN)
+        def forget_key():
+            if not messagebox.askyesno('移除金鑰','移除本機認證並清除本次金鑰？若有環境變數，下次啟動仍會讀取。',parent=w): return
+            try: credentials.delete()
+            except OSError: status.configure(text='無法移除本機認證。',fg=FG); return
+            key.set(''); apply_key(); status.configure(text='已移除本機認證及本次金鑰。',fg=MUTED)
+        for text,fn in [('安全保存金鑰',remember_key),('移除已存金鑰',forget_key)]:
+            b=self.button(vault,text,fn); b.pack(side='left',padx=(0,5))
+            if not credentials.available(): b.configure(state='disabled')
+        def cleanup(e):
+            if e.widget==w and pending[0] is not None:
+                w.after_cancel(pending[0]); pending[0]=None
+        w.bind('<Destroy>',cleanup,add='+')
+        f=row(display,'顯示模式'); mode=tk.StringVar(value=MODE_LABELS[self.cfg['mode']]); box=ttk.Combobox(f,textvariable=mode,values=list(MODE_LABELS.values()),state='readonly',width=10); box.pack(side='right')
+        box.bind('<<ComboboxSelected>>',lambda e:self.set_mode(next(k for k,v in MODE_LABELS.items() if v==mode.get())))
+        f=row(display,'目前模式顯示配置')
+        for preset,(title,_) in reversed(list(DISPLAY_PRESETS.items())): self.button(f,title,lambda k=preset:self.apply_preset(k)).pack(side='right',padx=1)
+        self.label(display,'精簡：價格、漲跌幅｜走勢：含時間及支援的走勢圖',fg=MUTED,wraplength=365,justify='left',anchor='w').pack(fill='x',padx=12,pady=3)
+        f=row(display,'視窗置頂'); top=tk.BooleanVar(value=self.cfg['top'])
+        def change_top():
+            if top.get()!=self.cfg['top']: self.toggle_top()
+            w.attributes('-topmost',self.cfg['top'])
+        ttk.Checkbutton(f,variable=top,command=change_top).pack(side='right')
+        f=row(display,'單色顯示'); mono=tk.BooleanVar(value=self.cfg['mono'])
+        def change_mono(): self.cfg['mono']=mono.get(); self.save(); self.draw()
+        ttk.Checkbutton(f,variable=mono,command=change_mono).pack(side='right')
+        def sync_display(event=None):
+            mode.set(MODE_LABELS[self.cfg['mode']]); top.set(self.cfg['top']); mono.set(self.cfg['mono'])
+        w.bind('<FocusIn>',sync_display,add='+')
+        nb.bind('<<NotebookTabChanged>>',sync_display,add='+')
+        f=row(display,'跑馬燈寬度 / 速度'); tw=tk.StringVar(value=str(self.cfg['ticker_width'])); ts=tk.StringVar(value=str(self.cfg['ticker_speed']))
+        def apply_ticker():
+            try:
+                width,speed=int(tw.get()),int(ts.get())
+                if not 320<=width<=2400 or not 15<=speed<=180: raise ValueError('寬度 320–2400 px；速度 15–180 px/秒')
+            except ValueError as e: messagebox.showerror('跑馬燈設定',str(e),parent=w); return
+            self.cfg.update(ticker_width=width,ticker_speed=speed); self.save()
+            if self.cfg['mode']=='ticker': self.render(False)
+        self.button(f,'套用',apply_ticker).pack(side='right',padx=(4,0)); ttk.Spinbox(f,from_=15,to=180,textvariable=ts,width=5).pack(side='right'); ttk.Spinbox(f,from_=320,to=2400,textvariable=tw,width=6).pack(side='right',padx=4)
+        self.button(display,'欄位順序與個人配置…',lambda:go(self.layout_manager)).pack(anchor='w',padx=12,pady=3)
+        self.button(display,'自訂欄位、字體與列高…',lambda:go(self.display_settings)).pack(anchor='w',padx=12,pady=5)
+        self.label(display,'透明度：直接拖動主視窗滑桿，不需儲存。',fg=MUTED,anchor='w').pack(fill='x',padx=12,pady=4)
+        for title,note,fn in [('到價通知','新增、暫停或刪除價格提醒',self.alert_manager),('分頁自動輪播','選擇分頁與輪播間隔',self.rotation_settings),('Windows 常駐','系統匣、登入啟動及關閉行為',self.desktop_settings),('備份 / 版本更新','匯入、匯出、檢查及安裝更新',self.maintenance_settings),('自選清單管理','批次移動／複製／復原刪除',self.watchlist_manager),('效能診斷','CPU / RAM、請求統計及報告',self.performance_status),('進階股票清單編輯','批次輸入市場、代號及名稱',self.advanced_settings)]:
+            f=tk.Frame(tools,bg=BG); f.pack(fill='x',padx=12,pady=4); self.button(f,title+' ›',lambda action=fn:go(action)).pack(side='left'); self.label(f,note,fg=MUTED,anchor='w').pack(side='left',padx=7,fill='x',expand=True)
+        foot=tk.Frame(w,bg=BG); foot.pack(fill='x',padx=12,pady=(0,8)); self.button(foot,'完成',w.destroy).pack(side='right')
+        if self.desktop: self.button(foot,'縮至系統匣',lambda:go(self.hide_to_tray)).pack(side='left')
+        w.update_idletasks(); return w
+
+    def advanced_settings(self):
+        old=getattr(self,'advanced_window',None)
+        if old is not None and old.winfo_exists(): old.lift(); return old
         target=active_page(self.cfg); target_id=target['id']; baseline=[i[:] for i in target['items']]
-        w=tk.Toplevel(self.root); self.settings_window=w; w.title('Mini Market 設定'); w.geometry('550x650'); w.configure(bg=BG); w.transient(self.root)
+        w=tk.Toplevel(self.root); self.advanced_window=w; w.title('Mini Market 進階股票清單編輯'); w.geometry('550x420'); w.configure(bg=BG); w.transient(self.root); w.attributes('-topmost',self.cfg['top'])
         self.label(w,'自選清單：'+target['name']+'（市場|代號|名稱）',anchor='w').pack(fill='x',padx=10,pady=(10,2))
         self.label(w,'TW|2330|台積電   US|NVDA|輝達   FUT|TXF1!|台指期',fg=MUTED,anchor='w').pack(fill='x',padx=10)
         searchbar=tk.Frame(w,bg=BG); searchbar.pack(fill='x',padx=10,pady=2)
         def staged_add(item,q=None):
             raw=t.get('1.0','end').strip(); combined=(raw+'\n' if raw else '')+'|'.join(item); parse_items(combined)
             t.delete('1.0','end'); t.insert('1.0',combined)
-        self.button(searchbar,'＋ 搜尋代號或名稱',lambda:SearchWindow(self,staged_add,w)).pack(side='left'); self.button(searchbar,'顯示欄位',self.display_settings).pack(side='right'); self.button(searchbar,'到價通知',self.alert_manager).pack(side='right',padx=3); self.button(searchbar,'輪播',self.rotation_settings).pack(side='right'); self.button(w,'Windows 常駐設定',self.desktop_settings).pack(anchor='e',padx=10,pady=3); self.button(w,'備份 / 維護 / 版本',lambda:(w.destroy(),self.maintenance_settings())).pack(anchor='e',padx=10,pady=3)
+        self.button(searchbar,'＋ 搜尋代號或名稱',lambda:SearchWindow(self,staged_add,w)).pack(side='left')
         t=tk.Text(w,height=13,bg=PANEL,fg=FG,insertbackground=FG,font=('Microsoft JhengHei UI',10)); t.pack(fill='both',expand=True,padx=10,pady=5); t.insert('1.0','\n'.join('|'.join(i) for i in self.cfg['items']))
-        v=tk.StringVar(value=str(self.cfg['interval'])); mono=tk.BooleanVar(value=self.cfg['mono']); key=tk.StringVar(value=self.key)
-        def line(label):
-            f=tk.Frame(w,bg=BG); f.pack(fill='x',padx=10,pady=3); self.label(f,label).pack(side='left'); return f
-        f=line('查詢間隔（15–600 秒）'); ttk.Entry(f,textvariable=v,width=8).pack(side='right')
-        self.label(w,'透明度請直接使用主視窗滑桿（即時生效、自動儲存）。',fg=MUTED,anchor='w').pack(fill='x',padx=10,pady=3)
-        tw=tk.StringVar(value=str(self.cfg['ticker_width'])); ts=tk.StringVar(value=str(self.cfg['ticker_speed']))
-        f=line('跑馬燈寬度（320–2400 px）'); ttk.Entry(f,textvariable=tw,width=8).pack(side='right')
-        f=line('跑馬燈速度（15–180 px/秒）'); ttk.Entry(f,textvariable=ts,width=8).pack(side='right')
-        f=line('單色顯示'); ttk.Checkbutton(f,variable=mono).pack(side='right')
-        f=line('Fugle API Key（僅本次執行）'); ttk.Entry(f,textvariable=key,show='*',width=27).pack(side='right')
-        self.label(w,'Fugle 需有行情權限；Yahoo 可能延遲或拒絕請求。',fg=MUTED,anchor='w').pack(fill='x',padx=10,pady=3)
         def apply():
             try:
-                items=parse_items(t.get('1.0','end'),allow_empty=True); page=next((p for p in self.cfg['pages'] if p['id']==target_id),None); assert page is not None,'分頁已刪除，請重新開啟設定'; assert page['items']==baseline,'分頁清單已變更，請重新開啟設定'; interval=int(v.get()); assert 15<=interval<=600,'更新間隔須為 15–600 秒'
-                width=int(tw.get()); speed=int(ts.get()); assert 320<=width<=2400,'跑馬燈寬度須為 320–2400 px'; assert 15<=speed<=180,'跑馬燈速度須為 15–180 px/秒'
-            except Exception as e: messagebox.showerror('設定錯誤',str(e),parent=w); return
+                items=parse_items(t.get('1.0','end'),allow_empty=True); page=next((p for p in self.cfg['pages'] if p['id']==target_id),None)
+                if page is None or page['items']!=baseline: raise ValueError('分頁已刪除或清單已變更，請重新開啟編輯器')
+            except (ValueError,TypeError) as e: messagebox.showerror('設定錯誤',str(e),parent=w); return
             page['items']=items
+            self.undo_deletes=[x for x in self.undo_deletes if x[0]!=target_id]
             if target_id==self.cfg['active_page']: self.cfg['items']=items; self.cfg['index']=0
-            self.cfg.update(interval=interval,mono=mono.get(),ticker_width=width,ticker_speed=speed); self.key=key.get().strip(); self.generation+=1; self.quotes={}; self.errors={}; self.save(); w.destroy(); self.render(False); self.refresh()
+            self.generation+=1; self.save(); w.destroy(); self.draw(); self.refresh()
         self.button(w,'儲存並更新',apply).pack(pady=8); return w
 
 class SearchWindow(tk.Toplevel):
@@ -1443,6 +2143,7 @@ class SearchWindow(tk.Toplevel):
             v.configure(text=text)
         paint_sparkline(self.spark,q,self.app.cfg['mono']); self.spark_status.configure(text='分時：'+q.get('series_status','無分時資料'))
         self.source.configure(text=('行情來源：'+q['source']+' · '+str(q.get('currency',''))+(' / 成交量依 Fugle' if q['source'].startswith('Fugle') else ' / 成交量依來源') if q else '行情來源：—'))
+        if q and q.get('fallback_reason'): self.source.configure(text=self.source.cget('text')+'\nFugle → Yahoo：'+q['fallback_reason'])
     def poll(self):
         try:
             while True:
@@ -1466,29 +2167,68 @@ class SearchWindow(tk.Toplevel):
         self.status.configure(text=('已加入設定清單，請儲存設定：' if self.parent else '已加入 '+next(p['name'] for p in self.app.cfg['pages'] if p['id']==self.target_id)+'：')+self.selected[2]); self.add.configure(state='disabled')
 
 def main():
-    if '--apply-update' in sys.argv[1:]:
-        return updater.helper_main(sys.argv[2:])
-    if updater.executable_supported(): updater.cleanup_stages(Path(sys.executable))
+    args=sys.argv[1:]
+    if args and args[0]=='--apply-update': return updater.helper_main(args[1:])
+    transaction=None
+    if args and args[0]=='--update-health':
+        if not updater.executable_supported(): return 1
+        try: transaction=health.startup_transaction(args,sys.executable)
+        except (OSError,ValueError): return 1
+    if updater.executable_supported() and not transaction: updater.cleanup_stages(Path(sys.executable))
     try:
         CONFIG.parent.mkdir(parents=True,exist_ok=True)
         handler=RotatingFileHandler(CONFIG.parent/'minimarket.log',maxBytes=256*1024,backupCount=2,encoding='utf-8'); handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s')); LOG.addHandler(handler); LOG.setLevel(logging.INFO)
     except OSError: pass
-    instance=None; desktop=sys.platform=='win32'; startup='--startup' in sys.argv[1:]
+    instance=None; gate=None; desktop=sys.platform=='win32'; startup='--startup' in args
     if desktop:
         try:
+            if not transaction:
+                gate=win.SingleInstance(health.GATE)
+                if not gate.primary:
+                    return 1
             instance=win.SingleInstance()
             if not instance.primary:
-                if not startup: instance.activate()
-                instance.close(); return
+                if not startup and not transaction: instance.activate()
+                instance.close(); return 1 if transaction else None
         except OSError as exc:
             if instance: instance.close()
+            if transaction: return 1
             root=tk.Tk(); root.withdraw(); messagebox.showerror('Mini Market',f'無法確認單一執行個體：{exc}',parent=root); root.destroy(); return
+        finally:
+            if gate: gate.close()
     try:
-        root=tk.Tk()
+        root=tk.Tk(); callback_failed=[False]
         def callback_error(kind,value,tb):
+            callback_failed[0]=True
             LOG.error('GUI callback failed: %s',kind.__name__)
         root.report_callback_exception=callback_error
-        App(root,desktop=desktop,instance=instance,startup=startup); root.mainloop()
+        app=App(root,desktop=desktop,instance=instance,startup=startup,probation=bool(transaction))
+        if transaction:
+            stage,data=transaction
+            # No live requests, alerts, tray or nested update until the helper commits.
+            root.withdraw(); deadline=time.monotonic()+health.TIMEOUT+20
+            def check_commit():
+                if health.matches(stage/health.COMMIT,data):
+                    root.deiconify(); app.start_runtime(check_update=False); return
+                if time.monotonic()>=deadline or callback_failed[0]: root.destroy(); return
+                root.after(200,check_commit)
+            def ready():
+                try:
+                    if callback_failed[0] or CONFIG_NOTICE or not root.winfo_exists(): raise RuntimeError('Startup validation failed')
+                    save_config(app.cfg)
+                    maint.atomic_json(stage/health.HEALTH,health.receipt(data))
+                except (OSError,ValueError,RuntimeError):
+                    root.destroy(); return
+                check_commit()
+            root.after(2000,ready)
+        else:
+            incomplete=health.incomplete_update(CONFIG)
+            if '--rollback-restart' in args or incomplete:
+                if app.startup_update_job is not None:
+                    root.after_cancel(app.startup_update_job); app.startup_update_job=None
+            if incomplete:
+                root.after(400,lambda:messagebox.showwarning('更新未完成','上次更新未完整確認。請先備份現有設定，查看 Ctrl+B 的最近更新狀態及 README 手動復原流程。不要刪除更新暫存資料夾。',parent=root))
+        root.mainloop()
     finally:
         if instance: instance.close()
 

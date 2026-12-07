@@ -5,7 +5,7 @@ call Setup.bat --build
 if errorlevel 1 goto fail
 set "VPY=.venv\Scripts\python.exe"
 set "STEP=Build Windows EXE"
-"%VPY%" -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
+"%VPY%" -m PyInstaller --noconfirm --clean --onefile --windowed --name MiniMarket --hidden-import pystray._win32 --collect-all tzdata --icon assets/minimarket.ico --add-data "assets/minimarket.png;assets" mini_market.py
 if errorlevel 1 goto fail
 if not exist "dist\MiniMarket.exe" goto fail
 set "STEP=Generate SHA256SUMS.txt"
