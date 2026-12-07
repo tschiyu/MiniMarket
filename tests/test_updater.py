@@ -18,7 +18,7 @@ def pe(extra=b''):
     return bytes(header)+extra
 
 
-def info(tag='v1.2.0'):
+def info(tag='v2.6.0'):
     base='https://github.com/owner/MiniMarket/releases/download/'+tag+'/'
     data=pe(b'new'); digest=hashlib.sha256(data).hexdigest(); sums=(digest+'  MiniMarket.exe\n').encode()
     assets=[dict(name=n,size=len(b),state='uploaded',browser_download_url=base+n,digest='sha256:'+hashlib.sha256(b).hexdigest()) for n,b in ((u.EXE,data),(u.SUM,sums))]
@@ -32,17 +32,17 @@ class UpdateTest(unittest.TestCase):
         raw,_,_=info(); r=u.release_info('owner/MiniMarket',Mock(return_value=raw)); self.assertTrue(r['newer']); self.assertEqual(set(r['assets']),{u.EXE,u.SUM})
         raw['tag_name']='v'+m.VERSION; self.assertFalse(u.release_info('owner/MiniMarket',Mock(return_value=raw))['newer'])
     def test_uppercase_tag_preserves_download_path(self):
-        for tag in ('V1.2.0','v1.2.0','1.2.0'):
+        for tag in ('V2.6.0','v2.6.0','2.6.0'):
             raw,_,_=info(tag); result=u.release_info('owner/MiniMarket',Mock(return_value=raw))
             self.assertTrue(result['newer']); self.assertEqual(result['tag'],tag)
             self.assertEqual(result['assets'][u.EXE]['url'],f'https://github.com/owner/MiniMarket/releases/download/{tag}/MiniMarket.exe')
         raw,_,_=info('V'+m.VERSION); self.assertFalse(u.release_info('owner/MiniMarket',Mock(return_value=raw))['newer'])
     def test_source_only_release_has_no_install_assets(self):
-        raw,_,_=info('V1.2.0'); raw['assets']=[]
+        raw,_,_=info('V2.6.0'); raw['assets']=[]
         result=u.release_info('owner/MiniMarket',Mock(return_value=raw)); self.assertTrue(result['newer']); self.assertEqual(result['assets'],{})
     def test_version_diagnostics(self):
         from urllib.error import HTTPError, URLError
-        for bad in ('V1.2.0-rc1','v1..2',None,123):
+        for bad in ('V2.6.0-rc1','v1..2',None,123):
             with self.assertRaisesRegex(ValueError,'不支援'): m.version_tuple(bad)
         self.assertIn('404',m.release_error(HTTPError('https://example.test',404,'Not Found',{},None)))
         self.assertIn('429',m.release_error(HTTPError('https://example.test',429,'Rate',{},None)))

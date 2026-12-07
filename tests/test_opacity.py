@@ -50,7 +50,7 @@ class OpacityGUI(unittest.TestCase):
             self.assertIsNone(a.alpha_save_job)
 
     def test_settings_does_not_overwrite_live_value(self):
-        a=self.app; w=a.settings(); self.root.update(); a.alpha_scale.set(.62)
+        a=self.app; w=a.advanced_settings(); self.root.update(); a.alpha_scale.set(.62)
         b=next(x for x in w.winfo_children() if isinstance(x,tk.Button) and x.cget('text')=='儲存並更新'); b.invoke(); self.root.update()
         self.assertEqual(a.cfg['alpha'],.62); self.assertEqual(mm.load_config()['alpha'],.62); self.assertAlmostEqual(a.alpha_scale.get(),.62)
 

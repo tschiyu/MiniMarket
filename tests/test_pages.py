@@ -52,6 +52,6 @@ class PageGUI(unittest.TestCase):
     def test_switch_discards_old_inflight_quotes(self):
         a=self.app; old_gen=a.generation; a.create_page('新分頁'); a.messages.put((old_gen,[(('US','NVDA'),mm.result(100,1,1,1700000000,'mock'),None)])); a.drain(); self.assertNotIn(('US','NVDA'),a.quotes)
     def test_settings_edits_captured_page(self):
-        a=self.app; orig=a.cfg['active_page']; pid=a.create_page('編輯'); w=a.settings(); a.switch_page(orig)
+        a=self.app; orig=a.cfg['active_page']; pid=a.create_page('編輯'); w=a.advanced_settings(); a.switch_page(orig)
         t=next(x for x in w.winfo_children() if isinstance(x,tk.Text)); t.insert('1.0','US|MSFT|Microsoft'); b=next(x for x in w.winfo_children() if isinstance(x,tk.Button) and x.cget('text')=='儲存並更新'); b.invoke(); self.assertEqual(a.cfg['active_page'],orig); self.assertEqual(next(p for p in a.cfg['pages'] if p['id']==pid)['items'],[['US','MSFT','Microsoft']]); self.assertNotIn(['US','MSFT','Microsoft'],a.cfg['items'])
 if __name__=='__main__': unittest.main()

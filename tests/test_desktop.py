@@ -41,8 +41,8 @@ class DesktopPolicyTest(unittest.TestCase):
             fake.DeleteValue.side_effect=FileNotFoundError; win.set_startup(False)
 
     def test_duplicate_main_without_creating_tk(self):
-        instance=MagicMock(primary=False)
-        with patch.object(mm.sys,'platform','win32'), patch.object(win,'SingleInstance',return_value=instance), patch.object(mm.tk,'Tk') as root:
+        instance=MagicMock(primary=False); gate=MagicMock(primary=True)
+        with patch.object(mm.sys,'platform','win32'), patch.object(win,'SingleInstance',side_effect=lambda *a:gate if a else instance), patch.object(mm.tk,'Tk') as root:
             with patch.object(sys,'argv',['mini_market.py']): mm.main()
             instance.activate.assert_called_once(); instance.close.assert_called_once(); root.assert_not_called()
             instance.reset_mock()

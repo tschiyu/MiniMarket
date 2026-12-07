@@ -54,8 +54,8 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(m.read_json(mm.CONFIG),{'a':1}); self.assertFalse(list(mm.CONFIG.parent.glob('*.tmp')))
 
     def test_release_numeric_version_and_trusted_url(self):
-        request=Mock(return_value={'tag_name':'v1.10.0','html_url':'https://example.test'})
-        self.assertEqual(m.check_release('owner/MiniMarket',request),('v1.10.0',True,'https://github.com/owner/MiniMarket/releases/latest'))
+        request=Mock(return_value={'tag_name':'v2.10.0','html_url':'https://example.test'})
+        self.assertEqual(m.check_release('owner/MiniMarket',request),('v2.10.0',True,'https://github.com/owner/MiniMarket/releases/latest'))
         self.assertGreater(m.version_tuple('v1.10.0'),m.version_tuple('v1.9.9')); self.assertEqual(m.version_tuple('v0.9'),(0,9,0))
         for bad in ('https://github.com/owner/repo','owner/..','a/b/c',''):
             with self.assertRaises(ValueError): m.repo_name(bad)
