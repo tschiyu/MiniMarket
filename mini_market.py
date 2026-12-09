@@ -577,6 +577,7 @@ class App:
         self.row_drag=None; self.row_widgets=[]; self.row_canvas=None; self.row_hover=None; self.row_hover_job=None; self.row_scroll=0.; self.row_scroll_page=None
         self.rotation_job=None; self.rotation_due=0.; self.ticker_dragging=False
         self.alpha_save_job=None; self.alpha_dragging=False; self.alpha_scale=None; self.alpha_label=None
+        self.ticker_save_job=None; self.ticker_resize_origin=None; self.ticker_speed_dragging=False; self.ticker_speed_origin=None; self.ticker_speed_var=None
         self.desktop=desktop; self.instance=instance; self.tray=None; self.tray_messages=queue.Queue(); self.tray_hidden=False; self.desktop_job=None; self.startup_pending=bool(startup and self.cfg['desktop']['startup_hidden']); self.desktop_notice=''
         self.tray_ready=False; self.save_error=False; self.failed_batches=0; self.update_busy=False; self.update_job=None; self.startup_update_job=None
         root.title('Mini Market'); root.configure(bg=BG);
@@ -611,7 +612,7 @@ class App:
             if self.root.state()=='iconic': self.root.deiconify()
             return 'break'
         if self.root.state()=='normal': self.remember_geometry()
-        self.tray_hidden=True; self.stop_ticker(); self.cancel_row_drag(); self.cancel_row_hover(); self.stop_rotation(); self.save(); self.root.withdraw()
+        self.tray_hidden=True; self.ticker_resize_origin=None; self.ticker_speed_dragging=False; self.ticker_speed_origin=None; self.stop_ticker(); self.cancel_row_drag(); self.cancel_row_hover(); self.stop_rotation(); self.save(); self.root.withdraw()
         return 'break'
     def show_from_tray(self):
         if self.closing: return
@@ -683,6 +684,7 @@ class App:
     def geometry_changed(self,event):
         if event.widget==self.root and not self.tray_hidden and not self.rendering and self.root.state()=='normal':
             self.remember_geometry()
+            if self.cfg['mode']=='ticker': self.ticker_controls_layout(event.width)
     def remember_geometry(self):
         g=self.root.geometry(); mode=self.cfg['mode']
         if mode=='ticker': self.cfg['ticker_geometry']=g
@@ -692,6 +694,8 @@ class App:
         # Any explicit settings write also commits the current live opacity.
         if self.alpha_save_job is not None:
             self.root.after_cancel(self.alpha_save_job); self.alpha_save_job=None
+        if self.ticker_save_job is not None:
+            self.root.after_cancel(self.ticker_save_job); self.ticker_save_job=None
         try: save_config(self.cfg); self.save_error=False
         except (OSError,ValueError) as exc:
             LOG.error('Settings save failed: %s',type(exc).__name__)
@@ -757,7 +761,7 @@ class App:
         return frame
     def render(self,resize=True):
         if self.tray_hidden: return
-        r=self.root; mode=self.cfg['mode']; self.row_structure=None; self.value_rows=[]; self.ticker_signature=None; self.rendering=True; self.ticker_dragging=False; self.alpha_dragging=False; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
+        r=self.root; mode=self.cfg['mode']; self.row_structure=None; self.value_rows=[]; self.ticker_signature=None; self.rendering=True; self.ticker_dragging=False; self.alpha_dragging=False; self.ticker_resize_origin=None; self.ticker_speed_dragging=False; self.ticker_speed_origin=None; self.ticker_speed_var=None; self.stop_ticker(); self.ticker_canvas=None; self.cancel_row_drag(); self.cancel_row_hover(); self.row_canvas=None; self.row_widgets=[]; self.row_hover=None
         if bool(r.overrideredirect()) != (mode=='ticker'):
             r.withdraw(); r.overrideredirect(mode=='ticker'); r.deiconify()
         r.attributes('-topmost',self.cfg['top']); r.attributes('-alpha',self.cfg['alpha'])
@@ -859,7 +863,7 @@ class App:
             self.rotation_job=self.root.after(250,self.rotation_tick)
     def rotation_blocked(self):
         # Do not destroy widgets or change selection during an interaction.
-        if self.row_drag is not None or getattr(self,'column_dragging',False) or self.ticker_dragging or self.alpha_dragging or self.rendering: return True
+        if self.row_drag is not None or getattr(self,'column_dragging',False) or self.ticker_dragging or self.alpha_dragging or self.ticker_resize_origin is not None or self.ticker_speed_dragging or self.rendering: return True
         if self.root.grab_current() is not None: return True
         def open_popup(w):
             for child in w.winfo_children():
@@ -1241,24 +1245,118 @@ class App:
     def stop_ticker(self):
         if self.ticker_job is not None:
             self.root.after_cancel(self.ticker_job); self.ticker_job=None
+    def ticker_width_limit(self):
+        return max(320,min(2400,self.root.winfo_screenwidth()))
+    def schedule_ticker_save(self):
+        if self.ticker_save_job is not None: self.root.after_cancel(self.ticker_save_job)
+        self.ticker_save_job=self.root.after(350,self.flush_ticker_controls)
+    def flush_ticker_controls(self,event=None):
+        if self.ticker_save_job is not None:
+            self.root.after_cancel(self.ticker_save_job); self.ticker_save_job=None
+            self.save()
+    def set_ticker_width(self,value):
+        """Resize only; preserve height, position, canvas and scrolling state."""
+        if self.closing: return
+        try: width=max(320,min(self.ticker_width_limit() if self.cfg['mode']=='ticker' and not self.tray_hidden else 2400,int(round(float(value)))))
+        except (TypeError,ValueError,OverflowError): return
+        if width==self.cfg['ticker_width'] and (self.cfg['mode']!='ticker' or self.root.winfo_width()==width): return
+        self.cfg['ticker_width']=width
+        if self.cfg['mode']=='ticker' and not self.tray_hidden:
+            self.root.geometry(f'{width}x{self.ticker_height}')
+            # Store requested dimensions even before the asynchronous Configure arrives.
+            g=self.root.geometry(); pos=re.search(r'([+-]\d+[+-]\d+)$',g)
+            self.cfg['ticker_geometry']=f'{width}x{self.ticker_height}'+(pos.group(1) if pos else '')
+            self.ticker_controls_layout(width)
+        self.sync_ticker_settings('width',width)
+        self.schedule_ticker_save()
+    def set_ticker_speed(self,value):
+        if self.closing: return
+        try: speed=max(15,min(180,int(round(float(value)))))
+        except (TypeError,ValueError,OverflowError): return
+        if self.ticker_speed_var is not None:
+            if abs(self.ticker_speed_var.get()-speed)>0.001: self.ticker_speed_var.set(speed)
+            self.ticker_speed_label.configure(text=f'速{speed}')
+        if speed==self.cfg['ticker_speed']: return
+        self.cfg['ticker_speed']=speed
+        self.sync_ticker_settings('speed',speed)
+        self.schedule_ticker_save()
+    def sync_ticker_settings(self,field,value):
+        w=getattr(self,'settings_window',None)
+        if w is not None and w.winfo_exists():
+            var=getattr(w,'ticker_'+field+'_var',None)
+            if var is not None: var.set(str(value))
+    def ticker_resize_start(self,e):
+        self.ticker_resize_origin=(e.x_root,self.root.winfo_width())
+        return 'break'
+    def ticker_resize_motion(self,e):
+        if self.ticker_resize_origin is not None:
+            x,width=self.ticker_resize_origin; self.set_ticker_width(width+e.x_root-x)
+        return 'break'
+    def ticker_resize_end(self,e):
+        self.ticker_resize_motion(e); self.ticker_resize_origin=None
+        self.flush_ticker_controls(); self.reset_rotation()
+        return 'break'
+    def ticker_speed_press(self,e): self.ticker_speed_dragging=True
+    def ticker_speed_release(self,e):
+        self.ticker_speed_dragging=False; self.flush_ticker_controls(); self.reset_rotation()
+    def ticker_speed_drag_start(self,e):
+        self.ticker_speed_dragging=True; self.ticker_speed_origin=(e.x_root,self.cfg['ticker_speed'])
+        self.ticker_speed_label.focus_set(); return 'break'
+    def ticker_speed_drag_motion(self,e):
+        if self.ticker_speed_origin is not None:
+            x,speed=self.ticker_speed_origin; self.set_ticker_speed(speed+e.x_root-x)
+        return 'break'
+    def ticker_speed_drag_end(self,e):
+        self.ticker_speed_drag_motion(e); self.ticker_speed_origin=None
+        self.ticker_speed_release(e); return 'break'
+    def ticker_controls_layout(self,width):
+        # At 320 px keep useful quote space: drag the speed number directly.
+        compact=width<420; status_visible=width>=560
+        layout=(compact,status_visible)
+        if layout!=getattr(self,'ticker_controls_narrow',None):
+            self.ticker_controls_narrow=layout
+            self.ticker_move_handle.configure(text='⋮' if compact else '⋮⋮',padx=1 if compact else 4)
+            self.ticker_page_button.configure(text=('頁' if compact else self.page_caption()[:4] if not status_visible else self.page_caption())+' ▾')
+            if compact: self.ticker_speed_scale.pack_forget()
+            else:
+                self.ticker_speed_scale.configure(length=70 if status_visible else 42)
+                self.ticker_speed_scale.pack(side='left')
+            if not status_visible: self.status.pack_forget()
+            else: self.status.pack(side='right',fill='y',before=self.ticker_canvas)
     def render_ticker(self,resize):
         r=self.root
         # A normal desktop widget, with a visible menu and drag handle.
-        width=min(self.cfg['ticker_width'],max(320,r.winfo_screenwidth()))
+        width=min(self.cfg['ticker_width'],self.ticker_width_limit())
         height=max(28,round(30*r.tk.call('tk','scaling')/1.333333))
-        r.minsize(320,height)
+        self.ticker_height=height; r.minsize(320,height)
         g=self.cfg['ticker_geometry']; pos=re.search(r'([+-]\d+[+-]\d+)$',g)
         r.geometry(f'{width}x{height}'+(pos.group(1) if pos else ''))
         bar=tk.Frame(r,bg=BG,highlightthickness=1,highlightbackground='#414751'); bar.pack(fill='both',expand=True)
         handle=self.label(bar,'⋮⋮',fg=MUTED,cursor='fleur',padx=4); handle.pack(side='left',fill='y')
+        self.ticker_move_handle=handle
         handle.bind('<ButtonPress-1>',self.ticker_drag_start); handle.bind('<B1-Motion>',self.ticker_drag); handle.bind('<ButtonRelease-1>',self.ticker_drag_end)
+        self.ticker_resize_grip=self.label(bar,'↔',fg=MUTED,bg=PANEL,cursor='sb_h_double_arrow',padx=1,font=('Microsoft JhengHei UI',9)); self.ticker_resize_grip.pack(side='right',fill='y')
+        for seq,fn in [('<ButtonPress-1>',self.ticker_resize_start),('<B1-Motion>',self.ticker_resize_motion),('<ButtonRelease-1>',self.ticker_resize_end)]: self.ticker_resize_grip.bind(seq,fn)
         menu=self.button(bar,'≡',lambda:self.ticker_menu(menu.winfo_rootx(),menu.winfo_rooty()+menu.winfo_height())); menu.pack(side='right',fill='y')
         pagebtn=self.button(bar,self.page_caption()+' ▾',lambda:self.page_menu(pagebtn)); pagebtn.pack(side='left',fill='y')
-        narrow=width<=420
-        self.opacity_control(bar,compact=True,narrow=narrow).pack(side='right',padx=(1,3),fill='y')
+        self.ticker_page_button=pagebtn
+        self.opacity_control(bar,compact=True,narrow=True).pack(side='right',padx=(1,1),fill='y')
+        speed=tk.Frame(bar,bg=BG); speed.pack(side='right',fill='y',padx=1)
+        self.ticker_speed_var=tk.DoubleVar(master=r,value=self.cfg['ticker_speed'])
+        self.ticker_speed_label=self.label(speed,f"速{self.cfg['ticker_speed']}",fg=MUTED,width=5,cursor='sb_h_double_arrow',takefocus=True,font=('Microsoft JhengHei UI',8)); self.ticker_speed_label.pack(side='left')
+        for seq,fn in [('<ButtonPress-1>',self.ticker_speed_drag_start),('<B1-Motion>',self.ticker_speed_drag_motion),('<ButtonRelease-1>',self.ticker_speed_drag_end)]: self.ticker_speed_label.bind(seq,fn)
+        self.ticker_speed_scale=ttk.Scale(speed,from_=15,to=180,length=42,orient='horizontal',variable=self.ticker_speed_var,command=self.set_ticker_speed,takefocus=True)
+        self.ticker_speed_scale.pack(side='left')
+        self.ticker_speed_scale.bind('<ButtonPress-1>',self.ticker_speed_press,add='+'); self.ticker_speed_scale.bind('<ButtonRelease-1>',self.ticker_speed_release,add='+')
+        def speed_step(e,step):
+            self.set_ticker_speed(self.cfg['ticker_speed']+step); return 'break'
+        for widget in (self.ticker_speed_scale,self.ticker_speed_label):
+            widget.bind('<MouseWheel>',lambda e:speed_step(e,5 if e.delta>0 else -5) if e.delta else 'break')
+            widget.bind('<Button-4>',lambda e:speed_step(e,5)); widget.bind('<Button-5>',lambda e:speed_step(e,-5))
+            for key,step in [('<Left>',-5),('<Down>',-5),('<Right>',5),('<Up>',5),('<Home>',-180),('<End>',180)]: widget.bind(key,lambda e,v=step:speed_step(e,v))
         self.status=self.label(bar,'',fg=MUTED,font=('Microsoft JhengHei UI',8),padx=5,cursor='hand2'); self.status.bind('<Button-1>',lambda e:self.market_status())
-        if not narrow: self.status.pack(side='right',fill='y')
         self.ticker_canvas=tk.Canvas(bar,bg=BG,highlightthickness=0,bd=0,takefocus=True); self.ticker_canvas.pack(side='left',fill='both',expand=True)
+        self.ticker_controls_narrow=None; self.ticker_controls_layout(width)
         self.ticker_canvas.bind('<Configure>',lambda e:self.draw_ticker())
         self.ticker_canvas.bind('<Button-1>',self.ticker_click)
         for w in (bar,handle,menu,self.status,self.ticker_canvas): w.bind('<Button-3>',lambda e:self.ticker_menu(e.x_root,e.y_root))
@@ -2029,17 +2127,17 @@ class App:
         w.bind('<FocusIn>',sync_display,add='+')
         nb.bind('<<NotebookTabChanged>>',sync_display,add='+')
         f=row(display,'跑馬燈寬度 / 速度'); tw=tk.StringVar(value=str(self.cfg['ticker_width'])); ts=tk.StringVar(value=str(self.cfg['ticker_speed']))
+        w.ticker_width_var=tw; w.ticker_speed_var=ts
         def apply_ticker():
             try:
                 width,speed=int(tw.get()),int(ts.get())
                 if not 320<=width<=2400 or not 15<=speed<=180: raise ValueError('寬度 320–2400 px；速度 15–180 px/秒')
             except ValueError as e: messagebox.showerror('跑馬燈設定',str(e),parent=w); return
-            self.cfg.update(ticker_width=width,ticker_speed=speed); self.save()
-            if self.cfg['mode']=='ticker': self.render(False)
+            self.set_ticker_width(width); self.set_ticker_speed(speed); tw.set(str(self.cfg['ticker_width'])); ts.set(str(self.cfg['ticker_speed'])); self.save()
         self.button(f,'套用',apply_ticker).pack(side='right',padx=(4,0)); ttk.Spinbox(f,from_=15,to=180,textvariable=ts,width=5).pack(side='right'); ttk.Spinbox(f,from_=320,to=2400,textvariable=tw,width=6).pack(side='right',padx=4)
         self.button(display,'欄位順序與個人配置…',lambda:go(self.layout_manager)).pack(anchor='w',padx=12,pady=3)
         self.button(display,'自訂欄位、字體與列高…',lambda:go(self.display_settings)).pack(anchor='w',padx=12,pady=5)
-        self.label(display,'透明度：直接拖動主視窗滑桿，不需儲存。',fg=MUTED,anchor='w').pack(fill='x',padx=12,pady=4)
+        self.label(display,'跑馬燈：右端 ↔ 拖曳寬度，速度滑桿即時生效；透明度亦直接調整。',fg=MUTED,anchor='w',wraplength=365,justify='left').pack(fill='x',padx=12,pady=4)
         for title,note,fn in [('到價通知','新增、暫停或刪除價格提醒',self.alert_manager),('分頁自動輪播','選擇分頁與輪播間隔',self.rotation_settings),('Windows 常駐','系統匣、登入啟動及關閉行為',self.desktop_settings),('備份 / 版本更新','匯入、匯出、檢查及安裝更新',self.maintenance_settings),('自選清單管理','批次移動／複製／復原刪除',self.watchlist_manager),('效能診斷','CPU / RAM、請求統計及報告',self.performance_status),('進階股票清單編輯','批次輸入市場、代號及名稱',self.advanced_settings)]:
             f=tk.Frame(tools,bg=BG); f.pack(fill='x',padx=12,pady=4); self.button(f,title+' ›',lambda action=fn:go(action)).pack(side='left'); self.label(f,note,fg=MUTED,anchor='w').pack(side='left',padx=7,fill='x',expand=True)
         foot=tk.Frame(w,bg=BG); foot.pack(fill='x',padx=12,pady=(0,8)); self.button(foot,'完成',w.destroy).pack(side='right')

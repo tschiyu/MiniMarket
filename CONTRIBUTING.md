@@ -38,3 +38,5 @@ V2.3：新增 `realtime.py`；串流 worker 禁止直接操作 Tk，所有事件
 V2.4：更新協定 1 由目前安裝的 helper 控制，後續新版必須保留 `--update-health <stage> <token>` 及 matching healthy / committed 回報。更新成功前不啟動行情及到價通知。修改更新流程必須驗證版本／token、備份、回滾、更新鎖、原生 Job Object 與 frozen smoke test，禁止以程序名稱終止任意程序。詳見 [更新架構](docs/UPDATE_ARCHITECTURE.md)。本機實機測試使用隔離資料夾及測試設定，勿在正式個人資料執行故障注入。
 
 V2.5：效能統計必須使用固定白名單與有界歷史；不可在 Log / 診斷匯出金鑰、私人股票資料或原始 URL。修改 GUI 請驗證局部更新、拖曳、切頁、通知及系統匣。`python -m tests.benchmark_gui` 僅為模擬 GUI 微型量測，不取代 Windows 長時間驗收。
+
+V2.6：跑馬燈調寬及調速應即刻套用、延遲合併寫入，放開保存；不可重建主視窗或觸發額外行情請求。測試窄版、拖曳中輪播保護、原位置與高度、模式切換、重啟及 Windows DPI／多螢幕。

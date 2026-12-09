@@ -21,7 +21,7 @@ class HealthPolicyTest(unittest.TestCase):
         self.target.write_bytes(pe(b'old')); self.old=self.target.read_bytes()
         self.stage=self.root/(u.PREFIX+'test'); self.stage.mkdir()
         (self.stage/u.EXE).write_bytes(pe(b'new')); self.digest=u.sha256(self.stage/u.EXE)
-        self.data=h.make_manifest(self.stage,'v2.6.0',self.digest,'owner/MiniMarket')
+        self.data=h.make_manifest(self.stage,'v2.7.0',self.digest,'owner/MiniMarket')
         self.config=self.root/'local'/'settings.json'; self.config.parent.mkdir()
         self.config.write_bytes(b'{"old": 1}'); self.prior=self.config.read_bytes()
         self.process=Mock(); self.process.poll.return_value=None
@@ -39,7 +39,7 @@ class HealthPolicyTest(unittest.TestCase):
         self.process.stop.assert_not_called(); self.process.close.assert_called_once()
         self.assertEqual(launch.call_args.args[0][1],'--update-health')
     def test_wrong_token_rolls_back(self):
-        m.atomic_json(self.stage/h.HEALTH,dict(token='wrong',version='2.6.0'))
+        m.atomic_json(self.stage/h.HEALTH,dict(token='wrong',version='2.7.0'))
         with self.assertRaises(u.UpdateRolledBack): self.run_install()
         self.assertEqual(self.result(),'rolled-back'); self.assertEqual(self.target.read_bytes(),self.old)
         self.assertFalse((self.stage/h.COMMIT).exists())
@@ -81,7 +81,7 @@ class HealthPolicyTest(unittest.TestCase):
     def test_health_args_require_version_token_and_sibling(self):
         args=['--update-health',str(self.stage),self.data['token']]
         with self.assertRaises(ValueError): h.startup_transaction(args,self.target)
-        with patch.object(m,'VERSION','2.6.0'):
+        with patch.object(m,'VERSION','2.7.0'):
             self.assertEqual(h.startup_transaction(args,self.target)[1],self.data)
             with self.assertRaises(ValueError): h.startup_transaction(args[:-1]+['wrong'],self.target)
             with self.assertRaises(ValueError): h.startup_transaction(args,self.root/'else'/u.EXE)
@@ -91,9 +91,9 @@ class HealthPolicyTest(unittest.TestCase):
         self.assertTrue(self.target.with_name(u.EXE+'.bak').exists())
     def test_failed_release_blocks_automatic_retry_only_for_same_repo_version(self):
         h.record(self.config,self.data,'rolled-back','startup-timeout')
-        self.assertTrue(h.failed_release(self.config,'OWNER/minimarket','V2.6.0'))
-        self.assertFalse(h.failed_release(self.config,'owner/MiniMarket','v2.6.1'))
-        self.assertFalse(h.failed_release(self.config,'else/MiniMarket','v2.6.0'))
+        self.assertTrue(h.failed_release(self.config,'OWNER/minimarket','V2.7.0'))
+        self.assertFalse(h.failed_release(self.config,'owner/MiniMarket','v2.7.1'))
+        self.assertFalse(h.failed_release(self.config,'else/MiniMarket','v2.7.0'))
         self.assertFalse(h.incomplete_update(self.config))
         h.record(self.config,self.data,'testing')
         self.assertTrue(h.incomplete_update(self.config))

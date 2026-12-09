@@ -1,6 +1,6 @@
 # Mini Market
 
-![Version](https://img.shields.io/badge/version-2.5.1-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
+![Version](https://img.shields.io/badge/version-2.6.0-blue) ![Platform](https://img.shields.io/badge/platform-Windows-0078D4) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB)
 
 **輕量化 Windows 桌面看盤工具｜台股・美股・台指期・大盤指數**
 
@@ -10,14 +10,14 @@
 
 [下載 EXE / Releases](https://github.com/tschiyu/MiniMarket/releases) · [功能總覽](#1-功能總覽) · [架設流程](#2-架設流程) · [完整使用說明](#3-完整使用說明) · [GitHub 更新](#4-github-版本更新與維護) · [故障排除](#5-資料保存與故障排除)
 
-> **V2.5.1 — 文件與圖文操作手冊更新版（發布候選）**。沿用 V2.5.0 的行情、效能最佳化與更新回滾架構；只調整版本識別與文件，未新增 App 功能。本文圖片為 V2.5.1 在 Linux/Xvfb 執行的畫面，使用模擬行情及設定；Windows 字型、DPI、透明效果及系統匣可能不同，並非實機或即時行情驗證。
+> **V2.6（v2.6.0）— 跑馬燈即時調整版（發布候選）**。直接拖曳右端 ↔ 調整寬度、使用速度滑桿或拖曳速度數字即時調速，放開自動保存。沿用 V2.5.1 的行情及效能、更新回滾架構。本文使用 V2.5.1 未變更介面及 V2.6 新介面的 Linux/Xvfb 模擬行情截圖；Windows 字型、DPI、透明效果及系統匣可能不同。
 
 ## 1. 功能總覽
 
 | 功能 | 說明 |
 | --- | --- |
 | 多市場行情 | 台股、ETF、美股、指數、台指期；Fugle / Yahoo Finance |
-| 四種顯示模式 | 迷你、詳細、單檔、單行跑馬燈；置頂、50–100% 透明度 |
+| 四種顯示模式 | 迷你、詳細、單檔、單行跑馬燈（直接拉伸寬度、即時調速）；置頂、50–100% 透明度 |
 | 自選股票 | 代號／名稱搜尋、最多 12 個分頁（各 30 檔）、拖曳、跨頁移動／複製、刪除復原 |
 | 個人化 | 快速顯示配置、欄位順序、欄寬、字體、命名配置、分頁輪播 |
 | 即時行情 | REST 逐檔更新、選用 Fugle 台股 WebSocket、REST 備援、一般盤外節流 |
@@ -55,7 +55,7 @@ py -3.12 -c "import tkinter; print(tkinter.TkVersion)"
 
 ### 2.3 取得專案與安裝環境
 
-將 `MiniMarket_v2.5.1_GitHub.zip` 解壓至可寫入的資料夾，例如 `D:\Tools\MiniMarket`。進入包含 `Setup.bat`、`Start.bat`、`Build_EXE.bat` 與 `mini_market.py` 的根目錄。不要在 ZIP 預覽器內直接執行。
+將 `MiniMarket_v2.6.0_GitHub.zip` 解壓至可寫入的資料夾，例如 `D:\Tools\MiniMarket`。進入包含 `Setup.bat`、`Start.bat`、`Build_EXE.bat` 與 `mini_market.py` 的根目錄。不要在 ZIP 預覽器內直接執行。
 
 也可使用 [Git for Windows](https://git-scm.com/download/win) 取得 Repository（實際版本以所選 tag 為準）：
 
@@ -164,9 +164,9 @@ Setup.bat --build
 
 ![單檔模式](docs/images/v251/single.png)
 
-**跑馬燈模式** — 左側把手移動，右側直接調透明度或開啟 ≡ 選單。
+**跑馬燈模式** — 不必開設定即可移動、拉伸寬度、調速、調透明度。
 
-![跑馬燈模式](docs/images/v251/ticker.png)
+![V2.6 跑馬燈直接操作圖解](docs/images/v260/ticker-guide.png)
 
 **快速配置：** 模式 ▾ → 目前模式顯示配置 → 精簡／走勢／完整／預設。精簡只顯示名稱、價格、漲跌幅；走勢加上時間及支援的分時圖；完整顯示該模式全部支援欄位；預設恢復原配置。各模式獨立保存，不會改變股票清單或重新查詢行情。
 
@@ -174,7 +174,19 @@ Setup.bat --build
 
 **透明度：** 一般模式底部、跑馬燈右側都有滑桿。50–100%（100% 完全不透明），拖動立即生效，放開或停止調整約 350 ms 自動保存，不必開設定。四模式共用數值；調整時不查詢行情，拖動期間暫停輪播。滑桿取得焦點時可用方向鍵及 Home/End。
 
-**跑馬燈：** 左側把手拖曳整個視窗，左側分頁選單切頁；右側 ≡ 或右鍵可暫停／繼續捲動、切換模式、設定、更新及其他操作。設定 → 顯示可調寬度 320–2400 px（受螢幕限制）、速度 15–180 px/s（預設 55）。暫停文字不停止行情或分頁輪播；按 Esc 回到迷你模式。窄版可能隱藏固定查詢時間以保留股票空間。
+**跑馬燈即時操作（V2.6）：**
+
+| 位置 | 操作 |
+| --- | --- |
+| ① 左側 ⋮⋮ | 按住拖曳整個視窗，不改變寬度 |
+| ② 速度 | 拖動滑桿，或按住「速55」數字左右拖曳；也可在控制項上使用滑鼠滾輪（每次 ±5 px/s）。取得焦點後方向鍵 ±5，Home/End 為最慢／最快 |
+| ③ 透明度 | 直接拖曳滑桿（50–100%） |
+| ④ 最右側 ↔ | 按住水平拖曳，往右拉寬、往左縮窄；寬度 320–2400 px，受目前 Tk 螢幕寬度限制，高度固定 |
+| ≡／右鍵 | 暫停／繼續捲動、切換模式、設定、更新等；Esc 回迷你 |
+
+速度範圍 15–180 px/s（預設 55），寬度與速度立即套用，放開或停止調整約 350 ms 自動保存；重啟、切換模式及切頁均保留。調整期間暫停分頁輪播，但不停止行情與到價通知，不額外刷新行情。暫停文字後改速度不會自動解除暫停。
+
+寬度低於 420 px 時隱藏速度滑桿，直接拖曳速度數字或使用滾輪；分頁按鈕縮為「頁」。拉寬後自動恢復滑桿；560 px 起顯示固定查詢狀態。若需精確輸入數字，仍可從設定 → 顯示 → 跑馬燈寬度 / 速度 → 套用。
 
 ### 3.3 搜尋與新增股票
 
@@ -327,7 +339,7 @@ FUT|TXF1!|台指期近月
 <img src="docs/images/v251/settings-tools.png" width="430" alt="工具設定" />
 </p>
 
-常用選項立即保存；金鑰、跑馬燈數值、進階設定及匯入等需確認或按套用。
+常用選項立即保存；跑馬燈直接拖曳寬度與速度也自動保存。設定中心的精確數值輸入、金鑰、進階設定及匯入等需確認或按套用。
 
 **Windows 常駐：** 設定 → 工具 → Windows 常駐，勾選所需功能再套用。預設最小化至系統匣開啟、按 X 至系統匣與登入啟動關閉。
 
@@ -376,7 +388,7 @@ App 取得鍵盤焦點時有效，並非 Windows 全域快捷鍵。
 
 ### 4.1 App 內檢查與安裝更新
 
-![V2.5.1 備份與版本管理](docs/images/v251/update.png)
+![V2.6 備份與版本管理](docs/images/v260/update.png)
 
 1. `Ctrl+B` → Repository 填入 `tschiyu/MiniMarket`（owner/repository，不是完整 URL；可改用可信任公開發行 Repository）。
 2. 如需要，勾選「啟動時自動檢查更新」，按「儲存更新設定」（預設關閉，每次啟動查詢一次）。
@@ -396,7 +408,7 @@ flowchart LR
     F -->|失敗| H[嘗試回滾並重啟舊版]
 ```
 
-V2.4 及以上的更新工具使用 protocol 1、Job Object、更新 Mutex；健康確認涵蓋版本、token、GUI 與設定寫入，不以行情連線成功為門檻。從 V2.5.0 → V2.5.1 保留同一協定；舊於 V2.4 的已安裝 EXE 仍使用舊 updater。健康確認後崩潰、斷電或復原失敗可能需手動處理。更新期間暫停行情與通知。[完整更新架構及手動復原](docs/UPDATE_ARCHITECTURE.md)。
+V2.4 及以上的更新工具使用 protocol 1、Job Object、更新 Mutex；健康確認涵蓋版本、token、GUI 與設定寫入，不以行情連線成功為門檻。從 V2.5.1 → V2.6.0 保留同一協定；舊於 V2.4 的已安裝 EXE 仍使用舊 updater。健康確認後崩潰、斷電或復原失敗可能需手動處理。更新期間暫停行情與通知。[完整更新架構及手動復原](docs/UPDATE_ARCHITECTURE.md)。
 
 ### 4.2 維護者發布新版本
 
@@ -405,23 +417,23 @@ V2.4 及以上的更新工具使用 protocol 1、Job Object、更新 Mutex；健
 ```bash
 git add .
 git diff --cached --stat
-git commit -m "v2.5.1: Rewrite README and refresh illustrated user guide"
+git commit -m "v2.6.0: Add live ticker resizing and speed controls"
 git push origin main
 ```
 
 Actions 將執行 Linux 回歸測試、Windows 原生測試、PyInstaller 打包及 EXE 健康 smoke test，成功後上傳 `MiniMarket-Windows-x64` artifact。先實機驗收，再建立版本 tag：
 
 ```bash
-git tag -a v2.5.1 -m "Mini Market V2.5.1"
-git push origin v2.5.1
+git tag -a v2.6.0 -m "Mini Market V2.6"
+git push origin v2.6.0
 ```
 
 正式 tag 的 Workflow 成功後建立 Draft Release；維護者核對後才按 Publish release。
 
 | Release 欄位 | 填寫內容 |
 | --- | --- |
-| Tag | `v2.5.1` |
-| Title | Mini Market V2.5.1 |
+| Tag | `v2.6.0` |
+| Title | Mini Market V2.6 |
 | Description | [RELEASE_NOTES.md](RELEASE_NOTES.md)（CI 自動填入，可審核） |
 | Assets | `MiniMarket.exe`、`SHA256SUMS.txt`（同一版本的 Build 產物） |
 | Latest release | 驗收通過後正式發布，設為 latest，不勾 pre-release |
@@ -481,7 +493,7 @@ Linux 無桌面測試環境（需 Tkinter、Xvfb、xauth）：
 xvfb-run -a -s '-screen 0 1280x1024x24' python -m unittest discover -s tests -v
 ```
 
-**驗證狀態：** V2.5.1 以文件與版本識別調整為主。Linux/Xvfb（Python 3.13.5）逐個測試模組獨立執行共 175 項：172 通過、3 項 Windows 專用跳過。首次整批執行遇到 Tkinter 跨執行緒清理異常（Tcl_AsyncDelete），未修改 GUI 程式以掩蓋此問題；逐模組重跑均取得通過結果。實機 EXE、Windows 原生功能、正式 API／WebSocket、端對端更新回滾、遠端 Actions 及 8–24 小時常駐仍待驗收。參閱 [Windows 發布前驗收清單](docs/ACCEPTANCE.md)。
+**驗證狀態：** V2.6 新增跑馬燈直接操作測試，包含滑鼠拖曳、速度即時套用、欄位自適應、350 ms 合併寫入及重啟保留。Linux/Xvfb（Python 3.13.5）逐模組獨立執行 183 項測試：180 通過、3 項 Windows 專用跳過。 Windows 原生 GUI／高 DPI／多螢幕、正式行情、端對端更新及長時間常駐仍待驗收。參閱 [Windows 發布前驗收清單](docs/ACCEPTANCE.md)。
 
 專項文件： [版本紀錄](CHANGELOG.md) · [本版 Release Note](RELEASE_NOTES.md) · [效能量測](docs/PERFORMANCE.md) · [更新架構](docs/UPDATE_ARCHITECTURE.md) · [後續 Roadmap](docs/ROADMAP.md) · [貢獻規範](CONTRIBUTING.md)。
 

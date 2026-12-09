@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.0] - 2026-12-09 (release candidate)
+
+- Added: live ticker right-edge resize grip, live speed slider / draggable numeric value, mouse wheel and keyboard adjustment.
+- Improved: responsive compact controls, 350 ms debounced settings persistence, pause rotation during dragging, numeric setting synchronization; no extra market query or full window rebuild.
+- Docs: refreshed ticker guide, README, release notes and acceptance checklist; other features unchanged.
+- Validation: 183 tests, 180 passed, 3 Windows-specific skipped (Linux/Xvfb, per module); Windows DPI / EXE / real update pending.
+
 ## [2.5.1] - 2026-12-05 (release candidate)
 
 - Docs: 濃縮 README、更新實際介面及編號圖解、依操作情境編排完整使用手冊、獨立 Windows 驗收清單。

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
-VERSION = '2.5.1'
+VERSION = '2.6.0'
 MAX_CONFIG = 2 * 1024 * 1024
 
 
